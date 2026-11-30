@@ -1,0 +1,341 @@
+use crate::errors::ConfigError;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Firmware {
+    Bios,
+    Uefi,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DriveMedia {
+    Disk,
+    Cdrom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DriveBus {
+    Virtio,
+    Scsi,
+    Ide,
+    Sata,
+    Usb,
+    Nvme,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DriveConfig {
+    pub path: PathBuf,
+    #[serde(default = "default_drive_media")]
+    pub media: DriveMedia,
+    #[serde(default = "default_drive_bus")]
+    pub bus: DriveBus,
+    pub serial: Option<String>,
+    #[serde(default)]
+    pub overlay: bool,
+    #[serde(default)]
+    pub readonly: bool,
+}
+
+fn default_drive_media() -> DriveMedia {
+    DriveMedia::Disk
+}
+
+fn default_drive_bus() -> DriveBus {
+    DriveBus::Virtio
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PortForward {
+    pub host: u16,
+    pub guest: u16,
+    #[serde(default = "default_protocol")]
+    pub proto: String,
+}
+
+fn default_protocol() -> String {
+    "tcp".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkType {
+    User,
+    Isolated,
+}
+
+fn default_network_type() -> NetworkType {
+    NetworkType::User
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NetworkConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_network_type")]
+    pub network_type: NetworkType,
+    pub mac: Option<String>,
+    #[serde(default = "default_net_model")]
+    pub model: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_net_model() -> String {
+    "virtio-net-pci".to_string()
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            network_type: NetworkType::User,
+            mac: None,
+            model: default_net_model(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SpiceConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_spice_port")]
+    pub port: u16,
+}
+
+fn default_spice_port() -> u16 {
+    5900
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MachineConfig {
+    pub name: String,
+    #[serde(default = "default_arch")]
+    pub arch: String,
+    #[serde(default = "default_firmware")]
+    pub firmware: Firmware,
+    #[serde(default = "default_vcpu")]
+    pub vcpu: u32,
+    #[serde(default = "default_memory_mib")]
+    pub memory_mib: u64,
+    pub boot_order: Option<String>,
+    #[serde(default)]
+    pub drives: Vec<DriveConfig>,
+    #[serde(default = "default_networks")]
+    pub networks: Vec<NetworkConfig>,
+    #[serde(default)]
+    pub port_forwards: Vec<PortForward>,
+    pub spice: Option<SpiceConfig>,
+}
+
+fn default_networks() -> Vec<NetworkConfig> {
+    vec![NetworkConfig::default()]
+}
+
+fn default_arch() -> String {
+    "x86_64".to_string()
+}
+
+fn default_firmware() -> Firmware {
+    Firmware::Bios
+}
+
+fn default_vcpu() -> u32 {
+    2
+}
+
+fn default_memory_mib() -> u64 {
+    2048
+}
+
+impl MachineConfig {
+    pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {
+        let path_ref = path.as_ref();
+        let content = fs::read_to_string(path_ref).map_err(|source| ConfigError::Io {
+            path: path_ref.to_path_buf(),
+            action: "read",
+            source,
+        })?;
+        let config: MachineConfig =
+            serde_json::from_str(&content).map_err(|source| ConfigError::JsonParse {
+                path: path_ref.to_path_buf(),
+                source,
+            })?;
+        Ok(config)
+    }
+
+    pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> Result<(), ConfigError> {
+        let path_ref = path.as_ref();
+        if let Some(parent) = path_ref.parent() {
+            fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+                path: parent.to_path_buf(),
+                action: "create parent directory",
+                source,
+            })?;
+        }
+        let content = serde_json::to_string_pretty(self)?;
+        fs::write(path_ref, content).map_err(|source| ConfigError::Io {
+            path: path_ref.to_path_buf(),
+            action: "write",
+            source,
+        })?;
+        Ok(())
+    }
+
+    pub fn load_all_from_dir<P: AsRef<Path>>(dir: P) -> Result<Vec<Self>, ConfigError> {
+        let mut configs = Vec::new();
+        let dir_ref = dir.as_ref();
+        if !dir_ref.exists() {
+            return Ok(configs);
+        }
+
+        let entries = fs::read_dir(dir_ref).map_err(|source| ConfigError::Io {
+            path: dir_ref.to_path_buf(),
+            action: "list directory",
+            source,
+        })?;
+
+        for entry in entries {
+            let entry = entry.map_err(|source| ConfigError::Io {
+                path: dir_ref.to_path_buf(),
+                action: "read directory entry",
+                source,
+            })?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                match Self::load_from_file(&path) {
+                    Ok(cfg) => configs.push(cfg),
+                    Err(e) => {
+                        eprintln!("Warning: Failed to load machine config {:?}: {}", path, e);
+                    }
+                }
+            }
+        }
+        configs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(configs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_minimal_config() {
+        let json = r#"{ "name": "test-vm" }"#;
+        let config: MachineConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.name, "test-vm");
+        assert_eq!(config.arch, "x86_64");
+        assert_eq!(config.firmware, Firmware::Bios);
+        assert_eq!(config.vcpu, 2);
+        assert_eq!(config.memory_mib, 2048);
+        assert!(config.drives.is_empty());
+        assert!(config.boot_order.is_none());
+    }
+
+    #[test]
+    fn test_parse_full_config() {
+        let json = r#"{
+            "name": "full-test",
+            "arch": "x86_64",
+            "firmware": "uefi",
+            "vcpu": 4,
+            "memory_mib": 4096,
+            "boot_order": "dcn",
+            "drives": [
+                {
+                    "path": "/images/disk1.qcow2",
+                    "media": "disk",
+                    "bus": "virtio",
+                    "overlay": true
+                },
+                {
+                    "path": "/images/installer.iso",
+                    "media": "cdrom",
+                    "bus": "scsi"
+                },
+                {
+                    "path": "/images/usb-drive.img",
+                    "bus": "usb"
+                }
+            ],
+            "networks": [
+                {
+                    "enabled": true,
+                    "network_type": "user",
+                    "mac": "52:54:00:12:34:56",
+                    "model": "virtio-net-pci"
+                },
+                {
+                    "enabled": true,
+                    "network_type": "isolated",
+                    "model": "e1000e"
+                }
+            ],
+            "port_forwards": [
+                { "host": 2222, "guest": 22 }
+            ],
+            "spice": {
+                "enabled": true,
+                "port": 5901
+            }
+        }"#;
+
+        let config: MachineConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.name, "full-test");
+        assert_eq!(config.firmware, Firmware::Uefi);
+        assert_eq!(config.vcpu, 4);
+        assert_eq!(config.memory_mib, 4096);
+        assert_eq!(config.boot_order, Some("dcn".to_string()));
+        assert_eq!(config.drives.len(), 3);
+        assert_eq!(config.drives[0].media, DriveMedia::Disk);
+        assert_eq!(config.drives[0].bus, DriveBus::Virtio);
+        assert!(config.drives[0].overlay);
+        assert_eq!(config.drives[1].media, DriveMedia::Cdrom);
+        assert_eq!(config.drives[1].bus, DriveBus::Scsi);
+        assert_eq!(config.drives[2].bus, DriveBus::Usb);
+        assert_eq!(config.networks.len(), 2);
+        assert_eq!(config.networks[0].network_type, NetworkType::User);
+        assert_eq!(config.networks[1].network_type, NetworkType::Isolated);
+        assert_eq!(config.networks[1].model, "e1000e");
+        assert_eq!(config.port_forwards.len(), 1);
+        assert_eq!(config.port_forwards[0].host, 2222);
+        assert_eq!(config.port_forwards[0].proto, "tcp");
+        assert!(config.spice.as_ref().unwrap().enabled);
+        assert_eq!(config.spice.as_ref().unwrap().port, 5901);
+    }
+
+    #[test]
+    fn test_multipath_and_sata() {
+        let json = r#"{
+            "name": "multipath-test",
+            "drives": [
+                {
+                    "path": "/images/shared.qcow2",
+                    "bus": "scsi",
+                    "serial": "DISK-SERIAL-1234"
+                },
+                {
+                    "path": "/images/shared.qcow2",
+                    "bus": "sata",
+                    "serial": "DISK-SERIAL-1234"
+                }
+            ]
+        }"#;
+
+        let config: MachineConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.drives.len(), 2);
+        assert_eq!(config.drives[0].bus, DriveBus::Scsi);
+        assert_eq!(config.drives[0].serial.as_deref(), Some("DISK-SERIAL-1234"));
+        assert_eq!(config.drives[1].bus, DriveBus::Sata);
+        assert_eq!(config.drives[1].serial.as_deref(), Some("DISK-SERIAL-1234"));
+    }
+}

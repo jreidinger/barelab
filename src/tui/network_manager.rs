@@ -54,7 +54,7 @@ pub struct NetworkManagerModal {
 
 impl NetworkManagerModal {
     pub fn new(initial_networks: Vec<NetworkConfig>) -> Self {
-        Self {
+        let mut modal = Self {
             networks: initial_networks,
             selected_nic_index: 0,
             editing_nic_index: None,
@@ -65,45 +65,69 @@ impl NetworkManagerModal {
             input_mac: String::new(),
 
             error_message: None,
-        }
+        };
+        modal.sync_form_to_selection();
+        modal
     }
 
-    pub fn load_selected_for_editing(&mut self) {
-        if let Some(nic) = self.networks.get(self.selected_nic_index) {
+    pub fn total_rows(&self) -> usize {
+        self.networks.len() + 1
+    }
+
+    pub fn sync_form_to_selection(&mut self) {
+        if self.selected_nic_index < self.networks.len() {
+            let nic = self.networks[self.selected_nic_index].clone();
             self.editing_nic_index = Some(self.selected_nic_index);
             self.input_model = nic.model.clone();
             self.input_type = nic.network_type.clone();
             self.input_mac = nic.mac.clone().unwrap_or_default();
-            self.focused = NetworkFocus::InputModel;
-            self.error_message = None;
+        } else {
+            self.editing_nic_index = None;
+            self.input_model = "virtio-net-pci".to_string();
+            self.input_type = NetworkType::User;
+            self.input_mac = String::new();
         }
+        self.error_message = None;
+    }
+
+    pub fn jump_to_add_new(&mut self) {
+        self.selected_nic_index = self.networks.len();
+        self.sync_form_to_selection();
+        self.focused = NetworkFocus::InputModel;
+    }
+
+    pub fn load_selected_for_editing(&mut self) {
+        self.sync_form_to_selection();
+        self.focused = NetworkFocus::InputModel;
     }
 
     pub fn select_next_nic(&mut self) {
-        if !self.networks.is_empty() {
-            self.selected_nic_index = (self.selected_nic_index + 1) % self.networks.len();
+        let total = self.total_rows();
+        if total > 0 {
+            self.selected_nic_index = (self.selected_nic_index + 1) % total;
+            self.sync_form_to_selection();
         }
     }
 
     pub fn select_prev_nic(&mut self) {
-        if !self.networks.is_empty() {
+        let total = self.total_rows();
+        if total > 0 {
             if self.selected_nic_index == 0 {
-                self.selected_nic_index = self.networks.len() - 1;
+                self.selected_nic_index = total - 1;
             } else {
                 self.selected_nic_index -= 1;
             }
+            self.sync_form_to_selection();
         }
     }
 
     pub fn delete_selected(&mut self) {
         if !self.networks.is_empty() && self.selected_nic_index < self.networks.len() {
-            if self.editing_nic_index == Some(self.selected_nic_index) {
-                self.editing_nic_index = None;
-            }
             self.networks.remove(self.selected_nic_index);
             if self.selected_nic_index >= self.networks.len() && !self.networks.is_empty() {
                 self.selected_nic_index = self.networks.len() - 1;
             }
+            self.sync_form_to_selection();
         }
     }
 
@@ -119,7 +143,8 @@ impl NetworkManagerModal {
     pub fn toggle_type(&mut self) {
         self.input_type = match self.input_type {
             NetworkType::User => NetworkType::Isolated,
-            NetworkType::Isolated => NetworkType::User,
+            NetworkType::Isolated => NetworkType::Tap,
+            NetworkType::Tap => NetworkType::User,
         };
     }
 
@@ -130,9 +155,17 @@ impl NetworkManagerModal {
             Some(self.input_mac.trim().to_string())
         };
 
+        let nic_idx = self.editing_nic_index.unwrap_or(self.networks.len());
+        let tap_ifname = if self.input_type == NetworkType::Tap {
+            Some(format!("tap{}", nic_idx))
+        } else {
+            None
+        };
+
         let nic = NetworkConfig {
             enabled: true,
             network_type: self.input_type.clone(),
+            tap_ifname,
             mac: mac_opt,
             model: self.input_model.clone(),
         };
@@ -143,17 +176,16 @@ impl NetworkManagerModal {
                 self.selected_nic_index = idx;
             } else {
                 self.networks.push(nic);
-                self.selected_nic_index = self.networks.len() - 1;
+                self.selected_nic_index = self.networks.len();
             }
         } else {
             self.networks.push(nic);
-            self.selected_nic_index = self.networks.len() - 1;
+            self.selected_nic_index = self.networks.len();
         }
 
-        self.editing_nic_index = None;
+        self.sync_form_to_selection();
+        self.focused = NetworkFocus::NicsList;
         self.error_message = None;
-
-        self.input_mac.clear();
         true
     }
 }
@@ -168,12 +200,14 @@ mod tests {
             NetworkConfig {
                 enabled: true,
                 network_type: NetworkType::User,
+                tap_ifname: None,
                 mac: None,
                 model: "virtio-net-pci".to_string(),
             },
             NetworkConfig {
                 enabled: true,
                 network_type: NetworkType::User,
+                tap_ifname: None,
                 mac: None,
                 model: "e1000e".to_string(),
             },
@@ -194,6 +228,11 @@ mod tests {
         assert_eq!(modal.networks.len(), 2);
         assert_eq!(modal.networks[1].model, "rtl8139");
         assert_eq!(modal.networks[1].network_type, NetworkType::Isolated);
+        assert_eq!(modal.total_rows(), 3);
+
+        // Jump to add new
+        modal.jump_to_add_new();
+        assert_eq!(modal.selected_nic_index, 2);
         assert_eq!(modal.editing_nic_index, None);
     }
 }

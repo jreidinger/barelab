@@ -35,17 +35,11 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
   "boot_order": "dcn",
   "drives": [
     {
-      "path": "/var/lib/images/agama-disk.qcow2",
+      "path": "/var/lib/images/agama-san.qcow2",
       "media": "disk",
       "bus": "scsi",
-      "serial": "DISK-SERIAL-100",
-      "overlay": true
-    },
-    {
-      "path": "/var/lib/images/agama-disk.qcow2",
-      "media": "disk",
-      "bus": "sata",
-      "serial": "DISK-SERIAL-100",
+      "multipath": true,
+      "sector_size": 4096,
       "overlay": true
     },
     {
@@ -57,16 +51,14 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
   "networks": [
     {
       "enabled": true,
-      "network_type": "user",
-      "mac": "52:54:00:12:34:56",
+      "network_type": "tap",
+      "tap_ifname": "tap0",
       "model": "virtio-net-pci"
-    },
-    {
-      "enabled": true,
-      "network_type": "isolated",
-      "model": "e1000e"
     }
   ],
+  "tpm_enabled": true,
+  "ipmi_bmc": true,
+  "watchdog": true,
   "port_forwards": [
     { "host": 2222, "guest": 22, "proto": "tcp" }
   ],
@@ -79,10 +71,17 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 
 ## Features
 
-- **Fleet Dashboard:** View all configured machines with real-time status (Running, Stopped, Paused) and per-NIC link indicators.
-- **Dedicated Storage Manager (`F2` / `Enter`):** Manage an arbitrary list of storage devices across heterogeneous bus types (`VirtIO`, `SCSI`, `SATA`, `NVMe`, `USB`, `IDE`). Add custom serial numbers to test **multipath storage** where multiple controllers point to the same disk identity. Edit any drive in place (`e` / `Enter`).
-- **Dedicated Network Manager (`F3` / `Enter`):** Configure multi-NIC environments with diverse hardware models (`virtio-net-pci`, `e1000e`, `rtl8139`, `vmxnet3`), distinct subnets per interface (`10.0.2.0/24`, `10.0.3.0/24`, etc.), and isolated private VLANs for multi-homing tests. Edit any NIC in place (`e` / `Enter`).
-- **Per-NIC Link Toggling (`n` key):** In multi-NIC VMs, pressing `n` opens an interface selection popup to selectively bring links UP or DOWN on the fly, with automatic warnings if dropping the primary port-forwarded NIC to test network bonding, aggregation, and failover in OS installers.
+- **Fleet Dashboard & Bare-Metal Guidance Card:** View all configured machines with real-time status and live testbed guidance: host `tc` TAP throttling commands, enterprise proxy boot parameters, USB flash media notes, and server hardware status.
+- **Dedicated Storage Manager (`F2` / `Enter`):** Manage an arbitrary list of storage devices across heterogeneous bus types (`VirtIO`, `SCSI`, `SATA`, `NVMe`, `USB`, `IDE`).
+  - **Configurable Sector Sizes:** Native 4096-byte (`4Kn`), standard `512e`, 2048-byte optical, or 8K/16K enterprise flash NAND LBA formats.
+  - **Configurable N-Path Multipath SAN:** Set `Paths: [ 1..8 ]` on any disk to automatically provision dual/quad controller paths (e.g. dual/quad SCSI HBAs) with `share-rw=on` and shared WWN/serial for DM-Multipath testing without manual drive duplication.
+  - **In-Place Drive Editing:** Edit any drive in place (`e` / `Enter`).
+- **Dedicated Network Manager (`F3` / `Enter`):** Configure multi-NIC environments with diverse hardware models (`virtio-net-pci`, `e1000e`, `rtl8139`, `vmxnet3`), distinct subnets per interface (`10.0.2.0/24`, `10.0.3.0/24`, etc.), isolated private VLANs, or host **TAP** interfaces for network rate-limiting.
+- **TPM 2.0 & Full Disk Encryption (FDE2 / Measured Boot):** Built-in software TPM 2.0 (`swtpm` / `tpm-crb`) to test LUKS2 encryption, `systemd-cryptenroll`, and PCR measurements during bare-metal OS installation.
+- **UEFI Secure Boot Validation:** Switch firmware to `UEFI Secure Boot` with SMM protection (`smm=on`) and pre-enrolled Microsoft keys to validate signed shims, GRUB, and kernel boot chains.
+- **Enterprise Out-of-Band IPMI BMC:** Emulate a hardware Baseboard Management Controller (`ipmi-bmc-sim` + KCS interface) to test installer integration with `ipmitool` (chassis bootdev, SEL logs).
+- **Hardware Watchdog Timer:** Emulate an Intel `i6300esb` hardware watchdog with auto-reset actions to test installer automated recovery pipelines.
+- **Per-NIC Link Toggling (`n` key):** In multi-NIC VMs, pressing `n` opens an interface selection popup to selectively bring links UP or DOWN on the fly to test network bonding, aggregation, and failover in OS installers.
 - **On-Demand QEMU Command Inspection (`o` key):** Press `o` to open a clean popup inspecting the exact full QEMU invocation command line.
 - **Persistent Sessions & Re-attachment:** If you quit `barelab` while VMs are running, relaunching `barelab` automatically discovers active VMs via their PID files, re-attaches to their QMP and serial sockets, and resumes monitoring without restarting or interrupting the guest.
 - **Create & Edit VM Wizards (`c` / `e`):** Define new VMs or edit existing stopped machines with full form validation, pre-populated settings, and dynamic disk actions (creation/resize). Editing is safely blocked while a VM is running.
@@ -98,6 +97,30 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
   - **View Mode:** Scroll and view streaming serial logs alongside VM details with automatic ANSI escape sequence sanitization (protects TUI from bootloader screen-clear codes like `\x1b[2J`).
   - **Interactive Mode:** Send keystrokes directly to the guest over the serial socket (`Ctrl-]` or `F12` to exit).
 - **SPICE Graphical Viewer:** Launch `remote-viewer` or `spicy` on demand (`g` key) for installer GUI testing with automatic viewer binary detection and shortcut inhibitor popup suppression (`SPICE_NOGRAB=1`).
+
+## Testing Server Hardware from the Host
+
+`barelab` allows you to inspect and interact with the simulated hardware directly from your host terminal:
+
+- **TPM 2.0 PCR Verification (Host):**
+  Inspect the VM's PCR banks and measured boot status without logging into the guest:
+  ```bash
+  TCTI="swtpm:path=~/.local/share/barelab/run/<vm-name>.tpm.sock" tpm2_pcrread
+  ```
+- **Watchdog Timer Testing:**
+  The emulated Intel `i6300esb` PCI watchdog exposes `/dev/watchdog` in the guest. To test hardware reset:
+  ```bash
+  # Inside guest/installer: arm the timer and stop petting it:
+  echo 1 > /dev/watchdog
+  # Within 60s, QEMU pulses the CPU reset line. The reset event is logged on the host:
+  journalctl -t barelab -f
+  ```
+- **IPMI BMC Out-of-Band Management:**
+  QEMU emulates the in-band KCS chip (`/dev/ipmi0`) on the motherboard. Inside the guest, query it via:
+  ```bash
+  ipmitool -I open mc info
+  ```
+  *(To control the VM from the host over RMCP+ LAN with `ipmitool -I lanplus -p 6230`, run VirtualBMC on the host: `pip install virtualbmc && vbmc add <vm> --port 6230 && vbmc start <vm>`).*
 
 ## Debugging
 
@@ -128,23 +151,40 @@ sudo zypper in virt-viewer
 
 ## Keybindings
 
+### Dashboard
+
 | Key | Action |
 | --- | --- |
 | `c` | Open Create VM Wizard |
 | `e` | Edit selected stopped VM |
 | `↑` / `↓` | Select VM in fleet list |
+| `PgUp` / `PgDn` or `[` / `]` | Scroll Bare-Metal Testbed Guidance card |
 | `s` | Start selected VM |
 | `d` | ACPI graceful shutdown (`system_powerdown`) |
 | `k` | Force kill VM process |
 | `p` | Pause / Resume VM |
 | `n` | Toggle network link state (UP / DOWN) |
 | `g` | Launch SPICE viewer (`remote-viewer` or `spicy`) |
-| `o` | Inspect full QEMU launch command line |
+| `o` | Inspect full QEMU launch command line (`PgUp`/`PgDn` to scroll) |
 | `v` | View serial console logs |
 | `i` | Enter interactive serial console |
 | `Ctrl-]` / `F12` | Exit interactive serial console |
 | `r` | Reload machine configurations |
 | `q` / `Ctrl-C` | Quit / kill application |
+
+### Storage, Network & Port Forwarding Managers
+
+| Key | Action |
+| --- | --- |
+| `Tab` / `Shift-Tab` | Move focus between table and input fields |
+| `Enter` / `e` | Edit selected item in place |
+| `a` | Jump to add a new device, network interface, or port rule |
+| `d` / `Delete` | Delete selected storage device, network card, or port rule |
+| `1` / `2` / `3` | One-key presets in Port Forwarding (`SSH`, `HTTP`, `HTTPS`) with auto-conflict resolution |
+| `+` / `-` (or `←` / `→`) | Step RAM (doubles/halves powers of two), disk size, and multipath path count |
+| `Space` | Toggle booleans (Overlay, ReadOnly, SPICE, TPM, IPMI, Watchdog) or cycle firmware |
+| `F2` | Open interactive file picker on path inputs |
+| `Esc` | Save changes and return to VM wizard |
 
 ## Building & Running
 

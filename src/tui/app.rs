@@ -116,6 +116,8 @@ pub struct App {
     pub network_modal: Option<NetworkManagerModal>,
     pub nic_popup_selected: usize,
     pub status_message: Option<String>,
+    pub guidance_scroll: u16,
+    pub cmd_inspect_scroll: u16,
     pub should_quit: bool,
 }
 
@@ -153,6 +155,8 @@ impl App {
             network_modal: None,
             nic_popup_selected: 0,
             status_message,
+            guidance_scroll: 0,
+            cmd_inspect_scroll: 0,
             should_quit: false,
         })
     }
@@ -215,9 +219,22 @@ impl App {
     }
 
     pub fn open_port_forwarding(&mut self) {
-        self.port_forward_modal = Some(PortForwardModal::new(
-            self.create_form.port_forwards.clone(),
-        ));
+        let existing_rules = self.create_form.port_forwards.clone();
+        let other_machines: Vec<MachineConfig> = self
+            .vms
+            .iter()
+            .map(|v| v.config.clone())
+            .filter(|m| {
+                if let crate::tui::create_vm::WizardMode::Edit { original_name } =
+                    &self.create_form.mode
+                {
+                    &m.name != original_name
+                } else {
+                    true
+                }
+            })
+            .collect();
+        self.port_forward_modal = Some(PortForwardModal::new(existing_rules, other_machines));
         self.active_view = ActiveView::PortForwarding;
     }
 

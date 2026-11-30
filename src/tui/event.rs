@@ -34,9 +34,17 @@ async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Up => {
             app.select_prev();
+            app.guidance_scroll = 0;
         }
         KeyCode::Down => {
             app.select_next();
+            app.guidance_scroll = 0;
+        }
+        KeyCode::PageDown | KeyCode::Char(']') => {
+            app.guidance_scroll = app.guidance_scroll.saturating_add(3);
+        }
+        KeyCode::PageUp | KeyCode::Char('[') => {
+            app.guidance_scroll = app.guidance_scroll.saturating_sub(3);
         }
         KeyCode::Char('s') => {
             app.start_selected().await;
@@ -185,7 +193,11 @@ async fn handle_create_vm_keys(app: &mut App, key: KeyEvent) {
             FormField::Cancel => {
                 app.active_view = ActiveView::FleetDashboard;
             }
-            FormField::Firmware | FormField::SpiceEnabled => {
+            FormField::Firmware
+            | FormField::SpiceEnabled
+            | FormField::TpmEnabled
+            | FormField::IpmiBmc
+            | FormField::Watchdog => {
                 app.create_form.toggle_or_cycle();
             }
             _ => {
@@ -212,7 +224,11 @@ async fn handle_create_vm_keys(app: &mut App, key: KeyEvent) {
             FormField::Cancel => {
                 app.active_view = ActiveView::FleetDashboard;
             }
-            FormField::Firmware | FormField::SpiceEnabled => {
+            FormField::Firmware
+            | FormField::SpiceEnabled
+            | FormField::TpmEnabled
+            | FormField::IpmiBmc
+            | FormField::Watchdog => {
                 app.create_form.toggle_or_cycle();
             }
             _ => {
@@ -295,7 +311,7 @@ async fn handle_port_forward_keys(app: &mut App, key: KeyEvent) {
     if let Some(modal) = &mut app.port_forward_modal {
         match key.code {
             KeyCode::Esc => {
-                app.close_port_forwarding(false);
+                app.close_port_forwarding(true);
             }
             KeyCode::Delete => {
                 if modal.focused == PfFocus::RulesList {
@@ -333,7 +349,7 @@ async fn handle_port_forward_keys(app: &mut App, key: KeyEvent) {
                     app.close_port_forwarding(true);
                 }
                 PfFocus::BtnAdd => {
-                    modal.add_custom_rule();
+                    modal.add_or_update_rule();
                 }
                 PfFocus::InputProto => {
                     modal.toggle_proto();
@@ -342,10 +358,10 @@ async fn handle_port_forward_keys(app: &mut App, key: KeyEvent) {
                     modal.focused = PfFocus::InputGuest;
                 }
                 PfFocus::InputGuest => {
-                    modal.add_custom_rule();
+                    modal.add_or_update_rule();
                 }
                 PfFocus::RulesList => {
-                    modal.focused = PfFocus::InputHost;
+                    modal.load_selected_for_editing();
                 }
             },
             KeyCode::Char(' ') => match modal.focused {
@@ -353,7 +369,7 @@ async fn handle_port_forward_keys(app: &mut App, key: KeyEvent) {
                     modal.toggle_proto();
                 }
                 PfFocus::BtnAdd => {
-                    modal.add_custom_rule();
+                    modal.add_or_update_rule();
                 }
                 PfFocus::BtnDone => {
                     app.close_port_forwarding(true);
@@ -384,7 +400,11 @@ async fn handle_port_forward_keys(app: &mut App, key: KeyEvent) {
                     modal.error_message = None;
                 }
                 PfFocus::RulesList => {
-                    if c == '1' {
+                    if c == 'a' || c == 'A' || c == '+' {
+                        modal.jump_to_add_new();
+                    } else if c == 'e' || c == 'E' {
+                        modal.load_selected_for_editing();
+                    } else if c == '1' {
                         modal.add_preset("tcp", 2222, 22);
                     } else if c == '2' {
                         modal.add_preset("tcp", 8080, 80);
@@ -405,7 +425,7 @@ async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
     if let Some(modal) = &mut app.storage_modal {
         match key.code {
             KeyCode::Esc => {
-                app.close_storage_manager(false);
+                app.close_storage_manager(true);
             }
             KeyCode::Tab => {
                 modal.focused = modal.focused.next();
@@ -430,6 +450,8 @@ async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
             KeyCode::Left => {
                 if modal.focused == StorageFocus::InputSize {
                     modal.step_size(false);
+                } else if modal.focused == StorageFocus::InputPaths {
+                    modal.step_paths(false);
                 } else {
                     modal.focused = modal.focused.prev();
                 }
@@ -437,6 +459,8 @@ async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
             KeyCode::Right => {
                 if modal.focused == StorageFocus::InputSize {
                     modal.step_size(true);
+                } else if modal.focused == StorageFocus::InputPaths {
+                    modal.step_paths(true);
                 } else {
                     modal.focused = modal.focused.next();
                 }
@@ -458,6 +482,8 @@ async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
                 }
                 StorageFocus::InputMedia
                 | StorageFocus::InputBus
+                | StorageFocus::InputSectorSize
+                | StorageFocus::InputPaths
                 | StorageFocus::InputOverlay
                 | StorageFocus::InputReadOnly => {
                     modal.toggle_or_cycle();
@@ -475,6 +501,8 @@ async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
             KeyCode::Char(' ') => match modal.focused {
                 StorageFocus::InputMedia
                 | StorageFocus::InputBus
+                | StorageFocus::InputSectorSize
+                | StorageFocus::InputPaths
                 | StorageFocus::InputOverlay
                 | StorageFocus::InputReadOnly => {
                     modal.toggle_or_cycle();
@@ -495,9 +523,6 @@ async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
                 StorageFocus::InputSize => {
                     modal.input_size_gib.pop();
                 }
-                StorageFocus::InputSerial => {
-                    modal.input_serial.pop();
-                }
                 StorageFocus::DrivesList => {
                     modal.delete_selected();
                 }
@@ -517,11 +542,22 @@ async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
                 StorageFocus::InputSize if c == '-' || c == '_' => {
                     modal.step_size(false);
                 }
-                StorageFocus::InputSerial if c.is_alphanumeric() || c == '-' || c == '_' => {
-                    modal.input_serial.push(c);
+                StorageFocus::InputPaths if c.is_ascii_digit() => {
+                    let d = c.to_digit(10).unwrap_or(1);
+                    if (1..=8).contains(&d) {
+                        modal.input_paths = d;
+                    }
+                }
+                StorageFocus::InputPaths if c == '+' || c == '=' => {
+                    modal.step_paths(true);
+                }
+                StorageFocus::InputPaths if c == '-' || c == '_' => {
+                    modal.step_paths(false);
                 }
                 StorageFocus::DrivesList => {
-                    if c == 'e' || c == 'E' {
+                    if c == 'a' || c == 'A' || c == '+' {
+                        modal.jump_to_add_new();
+                    } else if c == 'e' || c == 'E' {
                         modal.load_selected_for_editing();
                     } else if c == 'd' || c == 'D' {
                         modal.delete_selected();
@@ -538,7 +574,7 @@ async fn handle_network_manager_keys(app: &mut App, key: KeyEvent) {
     if let Some(modal) = &mut app.network_modal {
         match key.code {
             KeyCode::Esc => {
-                app.close_network_manager(false);
+                app.close_network_manager(true);
             }
             KeyCode::Tab => {
                 modal.focused = modal.focused.next();
@@ -614,7 +650,9 @@ async fn handle_network_manager_keys(app: &mut App, key: KeyEvent) {
                     modal.input_mac.push(c);
                 }
                 NetworkFocus::NicsList => {
-                    if c == 'e' || c == 'E' {
+                    if c == 'a' || c == 'A' || c == '+' {
+                        modal.jump_to_add_new();
+                    } else if c == 'e' || c == 'E' {
                         modal.load_selected_for_editing();
                     } else if c == 'd' || c == 'D' {
                         modal.delete_selected();
@@ -670,7 +708,14 @@ async fn handle_command_inspect_keys(app: &mut App, key: KeyEvent) {
         | KeyCode::Char('q')
         | KeyCode::Char('Q')
         | KeyCode::Enter => {
+            app.cmd_inspect_scroll = 0;
             app.active_view = ActiveView::FleetDashboard;
+        }
+        KeyCode::Down | KeyCode::PageDown | KeyCode::Char('j') => {
+            app.cmd_inspect_scroll = app.cmd_inspect_scroll.saturating_add(2);
+        }
+        KeyCode::Up | KeyCode::PageUp | KeyCode::Char('k') => {
+            app.cmd_inspect_scroll = app.cmd_inspect_scroll.saturating_sub(2);
         }
         _ => {}
     }

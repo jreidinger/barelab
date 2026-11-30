@@ -17,7 +17,10 @@ pub struct QemuRunner {
     pub serial_socket: PathBuf,
     pub vars_path: PathBuf,
     pub pid_file: PathBuf,
+    pub tpm_socket: PathBuf,
+    pub tpm_dir: PathBuf,
     pub child: Option<Child>,
+    pub swtpm_child: Option<Child>,
     pub last_error: Arc<Mutex<Option<String>>>,
     pub last_command: Arc<Mutex<Option<String>>>,
 }
@@ -28,13 +31,18 @@ impl QemuRunner {
         let serial_socket = paths.serial_socket_path(&config.name);
         let vars_path = paths.vars_path(&config.name);
         let pid_file = paths.pid_file_path(&config.name);
+        let tpm_socket = paths.tpm_socket_path(&config.name);
+        let tpm_dir = paths.tpm_dir(&config.name);
         Self {
             config,
             qmp_socket,
             serial_socket,
             vars_path,
             pid_file,
+            tpm_socket,
+            tpm_dir,
             child: None,
+            swtpm_child: None,
             last_error: Arc::new(Mutex::new(None)),
             last_command: Arc::new(Mutex::new(None)),
         }
@@ -51,6 +59,7 @@ impl QemuRunner {
                 &self.serial_socket,
                 &self.vars_path,
                 &self.pid_file,
+                &self.tpm_socket,
             );
             format!("{} {}", cmd_spec.program, cmd_spec.args.join(" "))
         }
@@ -120,12 +129,53 @@ impl QemuRunner {
         let _ = fs::remove_file(&self.serial_socket);
         let _ = fs::remove_file(&self.pid_file);
 
+        if self.config.tpm_enabled {
+            let _ = fs::create_dir_all(&self.tpm_dir);
+            let _ = fs::remove_file(&self.tpm_socket);
+            let mut swtpm_cmd = Command::new("swtpm");
+            swtpm_cmd.args([
+                "socket",
+                "--tpmstate",
+                &format!("dir={}", self.tpm_dir.display()),
+                "--ctrl",
+                &format!("type=unixio,path={}", self.tpm_socket.display()),
+                "--tpm2",
+            ]);
+            swtpm_cmd.stdin(Stdio::null());
+            swtpm_cmd.stdout(Stdio::null());
+            swtpm_cmd.stderr(Stdio::null());
+            if let Ok(child) = swtpm_cmd.spawn() {
+                self.swtpm_child = Some(child);
+                sleep(Duration::from_millis(80)).await;
+            }
+        }
+
+        if self.config.firmware != crate::config::Firmware::Bios
+            && crate::qemu::builder::find_uefi_firmware(
+                self.config.firmware == crate::config::Firmware::UefiSecureBoot,
+            )
+            .is_none()
+            && crate::qemu::builder::find_single_uefi_rom().is_none()
+        {
+            let err_msg = format!(
+                "UEFI firmware (OVMF) was not found on host.\nPlease install 'qemu-ovmf-x86_64' (openSUSE: sudo zypper in qemu-ovmf-x86_64) or 'ovmf' (Ubuntu/Debian: sudo apt install ovmf), or switch VM '{}' to BIOS in Edit mode ('e').",
+                self.config.name
+            );
+            tracing::error!(vm = %self.config.name, "{}", err_msg);
+            *self.last_error.lock().unwrap() = Some(err_msg.clone());
+            return Err(QemuError::SpawnFailed {
+                program: "qemu-system-x86_64".to_string(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, err_msg),
+            });
+        }
+
         let cmd_spec = build_qemu_command(
             &self.config,
             &self.qmp_socket,
             &self.serial_socket,
             &self.vars_path,
             &self.pid_file,
+            &self.tpm_socket,
         );
         let full_cmd = format!("{} {}", cmd_spec.program, cmd_spec.args.join(" "));
         *self.last_command.lock().unwrap() = Some(full_cmd.clone());
@@ -210,6 +260,10 @@ impl QemuRunner {
                 .args(["-9", &pid.to_string()])
                 .status();
         }
+        if let Some(mut swtpm) = self.swtpm_child.take() {
+            let _ = swtpm.kill().await;
+        }
+        let _ = fs::remove_file(&self.tpm_socket);
         let _ = fs::remove_file(&self.pid_file);
         let _ = fs::remove_file(&self.qmp_socket);
         let _ = fs::remove_file(&self.serial_socket);

@@ -12,6 +12,25 @@ use ratatui::{
 };
 
 pub fn render(frame: &mut Frame, app: &mut App) {
+    if frame.area().width < 60 || frame.area().height < 14 {
+        let warn_p = Paragraph::new(vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                "  barelab: Terminal window is too small",
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(format!(
+                "  Current size: {}x{}  │  Minimum required: 60x14",
+                frame.area().width,
+                frame.area().height
+            )),
+            Line::from("  Please enlarge or maximize your terminal window."),
+        ])
+        .block(Block::default().borders(Borders::ALL).title(" Window Too Small "));
+        frame.render_widget(warn_p, frame.area());
+        return;
+    }
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -191,9 +210,10 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect) {
+    let details_h = 10u16.min(area.height.saturating_sub(6)).max(4);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .constraints([Constraint::Length(details_h), Constraint::Min(4)])
         .split(area);
 
     // Selected VM Details Card
@@ -277,6 +297,9 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             let type_str = match net.network_type {
                 crate::config::NetworkType::User => format!("User NAT (10.0.{}.0/24)", 2 + idx),
                 crate::config::NetworkType::Isolated => format!("Isolated (VLAN {})", 1234 + idx),
+                crate::config::NetworkType::Tap => {
+                    format!("Host TAP ({})", net.tap_ifname.as_deref().unwrap_or("tap0"))
+                }
             };
 
             let net_line = Line::from(vec![
@@ -307,18 +330,30 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
         for (idx, drive) in vm.config.drives.iter().enumerate() {
             let overlay_str = if drive.overlay { " [overlay]" } else { "" };
             let ro_str = if drive.readonly { " [ro]" } else { "" };
-            let serial_str = if let Some(s) = &drive.serial {
-                format!(" [serial: {}]", s)
+            let mpath_str = if drive.effective_paths() > 1 {
+                format!(" [{} paths]", drive.effective_paths())
+            } else {
+                "".to_string()
+            };
+            let sector_str = if drive.sector_size != 512 {
+                format!(" [{}B]", drive.sector_size)
+            } else {
+                "".to_string()
+            };
+            let size_str = if let Some(s) = drive.size_gib {
+                format!(" ({}G)", s)
             } else {
                 "".to_string()
             };
             let drive_line = format!(
-                "  [{}] {:?} {:?} - {}{}{}{}",
+                "  [{}] {:?} {:?}{} - {}{}{}{}{}",
                 idx,
                 drive.bus,
                 drive.media,
+                size_str,
                 drive.path.display(),
-                serial_str,
+                mpath_str,
+                sector_str,
                 overlay_str,
                 ro_str
             );
@@ -340,39 +375,208 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
         .wrap(Wrap { trim: true });
     frame.render_widget(details_p, chunks[0]);
 
-    // Serial Preview Card
-    let serial_block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Serial Console (Recent Preview) ")
-        .style(Style::default().fg(Color::Cyan));
+    // Testbed Guidance & Quick Tips Card (Replaces serial preview on main dashboard)
+    let guidance_lines = if let Some(vm) = app.vms.get(app.selected_index) {
+        let mut glines = Vec::new();
 
-    let serial_lines = if let Some(vm) = app.vms.get(app.selected_index) {
-        let lines = vm.serial.get_lines();
-        let last_lines: Vec<Line> = lines
-            .into_iter()
-            .rev()
-            .take(15)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .map(Line::from)
-            .collect();
-        if last_lines.is_empty() {
-            vec![Line::from(Span::styled(
-                "Serial console idle or not connected.",
-                Style::default().fg(Color::DarkGray),
-            ))]
+        // 1. Network Throttling / TAP setup
+        let tap_nic = vm
+            .config
+            .networks
+            .iter()
+            .find(|n| n.network_type == crate::config::NetworkType::Tap);
+        if let Some(tn) = tap_nic {
+            let ifname = tn.tap_ifname.as_deref().unwrap_or("tap0");
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "◆ Network Throttling (Host TAP):",
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            glines.push(Line::from(vec![
+                Span::raw("  Host setup: "),
+                Span::styled(
+                    format!(
+                        "sudo ip tuntap add dev {} mode tap user $USER && sudo ip link set dev {} up",
+                        ifname, ifname
+                    ),
+                    Style::default().fg(Color::White),
+                ),
+            ]));
+            glines.push(Line::from(vec![
+                Span::raw("  Throttle:   "),
+                Span::styled(
+                    format!(
+                        "sudo tc qdisc add dev {} root tbf rate 1mbit burst 32kbit latency 400ms",
+                        ifname
+                    ),
+                    Style::default().fg(Color::Yellow),
+                ),
+            ]));
         } else {
-            last_lines
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "◆ Network Throttling:",
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(
+                    " Configure a TAP interface (F3 Network Manager) to throttle via host 'tc'.",
+                ),
+            ]));
         }
+
+        // 2. Enterprise Proxy Testing
+        glines.push(Line::from(""));
+        glines.push(Line::from(vec![
+            Span::styled(
+                "◆ Enterprise Proxy Testing:",
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        glines.push(Line::from(vec![
+            Span::raw("  1. Host proxy:   "),
+            Span::styled(
+                "podman run -d --net=host vimagick/tinyproxy",
+                Style::default().fg(Color::White),
+            ),
+            Span::raw(" (or: zypper in tinyproxy)"),
+        ]));
+        glines.push(Line::from(vec![
+            Span::raw("  2. In installer: "),
+            Span::styled(
+                "proxy=http://10.0.2.2:8888",
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" (points to host port 8888 via Slirp)."),
+        ]));
+
+        // 3. USB Boot / Target Disk Ambiguity
+        let has_usb = vm
+            .config
+            .drives
+            .iter()
+            .any(|d| d.bus == crate::config::DriveBus::Usb);
+        glines.push(Line::from(""));
+        glines.push(Line::from(vec![
+            Span::styled(
+                "◆ Bare-Metal USB Media:",
+                Style::default()
+                    .fg(Color::Magenta)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        if has_usb {
+            glines.push(Line::from(
+                "  Installer media on USB bus (/dev/sda). Internal disks on SATA/NVMe/SCSI.",
+            ));
+        } else {
+            glines.push(Line::from(
+                "  Tip: Attach installer ISO with Bus=Usb in F2 to test physical USB drive ordering.",
+            ));
+        }
+
+        // 4. Server Hardware Inspection & Testing (From Host)
+        glines.push(Line::from(""));
+        glines.push(Line::from(vec![
+            Span::styled(
+                "◆ Server Hardware Inspection (From Host):",
+                Style::default()
+                    .fg(Color::LightBlue)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        if vm.config.tpm_enabled {
+            let tpm_sock = app.paths.tpm_socket_path(&vm.config.name);
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "  TPM 2.0:   ",
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("TCTI=\"swtpm:path={}\" tpm2_pcrread", tpm_sock.display()),
+                    Style::default().fg(Color::White),
+                ),
+            ]));
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "             (verify PCR measurements from host without touching guest)",
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ]));
+        }
+        if vm.config.watchdog {
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "  Watchdog:  ",
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "In guest: echo 1 > /dev/watchdog",
+                    Style::default().fg(Color::White),
+                ),
+                Span::raw(" (arms timer; triggers hardware reset in 60s)"),
+            ]));
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "             (Hardware reset cuts CPU instantly; QEMU reset event is logged on host in journalctl)",
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ]));
+        }
+        if vm.config.ipmi_bmc {
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "  IPMI BMC:  ",
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "In guest: ipmitool -I open mc info",
+                    Style::default().fg(Color::White),
+                ),
+                Span::raw(" (uses /dev/ipmi0 KCS chip)"),
+            ]));
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "             (Note: QEMU emulates in-band KCS; for host RMCP+ LAN UDP, run: 'vbmc add <vm> --port 6230')",
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ]));
+        }
+        if vm.config.firmware == crate::config::Firmware::UefiSecureBoot {
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "  Firmware:  ",
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("UEFI Secure Boot active with SMM and pre-enrolled Microsoft/openSUSE keys."),
+            ]));
+        }
+
+        glines
     } else {
-        vec![]
+        vec![Line::from(
+            "Select a machine to view testbed guidance and bare-metal tips.",
+        )]
     };
 
-    let serial_p = Paragraph::new(serial_lines)
-        .block(serial_block)
+    let guidance_title = if app.guidance_scroll > 0 {
+        format!(
+            " Bare-Metal Testbed Guidance [Scroll: +{}] (Scroll: [ / ] or PgUp/PgDn) ",
+            app.guidance_scroll
+        )
+    } else {
+        " Bare-Metal Testbed Guidance & Server Tips (Scroll: [ / ] or PgUp/PgDn) ".to_string()
+    };
+    let guidance_block = Block::default()
+        .borders(Borders::ALL)
+        .title(guidance_title)
+        .style(Style::default().fg(Color::Yellow));
+
+    let guidance_p = Paragraph::new(guidance_lines)
+        .block(guidance_block)
+        .scroll((app.guidance_scroll, 0))
         .wrap(Wrap { trim: false });
-    frame.render_widget(serial_p, chunks[1]);
+    frame.render_widget(guidance_p, chunks[1]);
 }
 
 fn render_serial_view(frame: &mut Frame, app: &App, area: Rect, interactive: bool) {
@@ -449,7 +653,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
             "Port Forwarding: [Tab] Navigate controls | [1/2/3] Quick Presets | [d] Delete | [Enter] Add/Done.".to_string()
         }
         ActiveView::StorageManager => {
-            "Storage Manager: [Tab] Navigate controls | [F2/Enter on Path] Browse | [d] Delete | [Enter on Add] Add Drive | [Esc] Done.".to_string()
+            "Storage Manager: [Tab] Navigate | [a] Add New | [Enter/e] Edit | [d] Delete | [Esc] Save & Return.".to_string()
         }
         ActiveView::NetworkManager => {
             "Network Manager: [Tab] Navigate controls | [Enter on Model/Type] Cycle | [d] Delete | [Enter on Add] Add NIC | [Esc] Done.".to_string()
@@ -503,7 +707,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
             "[1] SSH Preset  [2] HTTP Preset  [3] HTTPS Preset  [Tab] Navigate  [d] Delete  [Enter] Add/Done  [Esc] Done".to_string()
         }
         ActiveView::StorageManager => {
-            "[Tab] Next  [Shift-Tab] Prev  [F2] File Browser  [d] Delete  [Enter] Action  [Esc] Save & Return".to_string()
+            "[Tab] Next  [Shift-Tab] Prev  [a] Add New  [e] Edit  [F2] Browse  [d] Delete  [Enter] Action  [Esc] Save & Return".to_string()
         }
         ActiveView::NetworkManager => {
             "[Tab] Next  [Shift-Tab] Prev  [Space/Enter] Cycle Model/Type  [d] Delete  [Esc] Save & Return".to_string()
@@ -605,12 +809,18 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
         "alphanumeric, hyphens",
         None,
     ));
+    let fw_warn = form.uefi_missing_warning();
+    let fw_str = match form.firmware {
+        crate::config::Firmware::Bios => "BIOS (Legacy)",
+        crate::config::Firmware::Uefi => "UEFI (Standard OVMF)",
+        crate::config::Firmware::UefiSecureBoot => "UEFI Secure Boot (smm+ms-keys)",
+    };
     lines.push(make_field(
         "2. Firmware:",
-        &format!("{:?}", form.firmware),
+        fw_str,
         FormField::Firmware,
-        "Space to toggle BIOS / UEFI",
-        None,
+        "Space to cycle: BIOS -> UEFI -> SecureBoot",
+        fw_warn.as_deref(),
     ));
 
     let cpu_warn = form.cpu_warning();
@@ -678,6 +888,30 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
         spice_conflict.as_deref(),
     ));
 
+    lines.push(make_field(
+        "9. TPM 2.0 (FDE2):",
+        if form.tpm_enabled { "YES (CRB)" } else { "NO" },
+        FormField::TpmEnabled,
+        "Space to toggle virtual TPM 2.0 chip",
+        None,
+    ));
+
+    lines.push(make_field(
+        "10. IPMI BMC:",
+        if form.ipmi_bmc { "YES (KCS)" } else { "NO" },
+        FormField::IpmiBmc,
+        "Space to toggle simulated BMC for ipmitool",
+        None,
+    ));
+
+    lines.push(make_field(
+        "11. Watchdog Timer:",
+        if form.watchdog { "YES (i6300esb)" } else { "NO" },
+        FormField::Watchdog,
+        "Space to toggle auto-recovery watchdog",
+        None,
+    ));
+
     lines.push(Line::from(""));
 
     // Action buttons
@@ -741,8 +975,30 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
         ]));
     }
 
+    let focused_line_index: u16 = match form.focused_field {
+        FormField::Name => 2,
+        FormField::Firmware => 3,
+        FormField::Vcpu => 4,
+        FormField::MemoryMib => 5,
+        FormField::StorageDevices => 6,
+        FormField::NetworkInterfaces => 7,
+        FormField::PortForwards => 8,
+        FormField::SpiceEnabled => 9,
+        FormField::TpmEnabled => 10,
+        FormField::IpmiBmc => 11,
+        FormField::Watchdog => 12,
+        FormField::Submit | FormField::Cancel => 14,
+    };
+    let inner_h = area.height.saturating_sub(2);
+    let scroll_y = if inner_h > 0 && focused_line_index >= inner_h {
+        focused_line_index - inner_h + 1
+    } else {
+        0
+    };
+
     let p = Paragraph::new(lines)
         .block(block)
+        .scroll((scroll_y, 0))
         .wrap(Wrap { trim: false });
     frame.render_widget(p, area);
 }
@@ -880,6 +1136,9 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
             .split(area);
 
         // 1. Presets Bar
+        let next_ssh = modal.find_next_available_host_port(2222, "tcp");
+        let next_http = modal.find_next_available_host_port(8080, "tcp");
+        let next_https = modal.find_next_available_host_port(8443, "tcp");
         let presets_text = Line::from(vec![
             Span::styled(
                 "Quick Presets: ",
@@ -888,15 +1147,15 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                "[1] SSH (2222 -> 22)   ",
+                format!("[1] SSH ({} -> 22)   ", next_ssh),
                 Style::default().fg(Color::Yellow),
             ),
             Span::styled(
-                "[2] HTTP (8080 -> 80)   ",
+                format!("[2] HTTP ({} -> 80)   ", next_http),
                 Style::default().fg(Color::Green),
             ),
             Span::styled(
-                "[3] HTTPS (8443 -> 443)",
+                format!("[3] HTTPS ({} -> 443)", next_https),
                 Style::default().fg(Color::Magenta),
             ),
         ]);
@@ -912,7 +1171,7 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
         let rules_block = Block::default()
             .borders(Borders::ALL)
             .title(format!(
-                " Configured Rules ({}) - [d] to delete selected ",
+                " Configured Rules ({}) — [Enter/e] Edit  [a] Add New  [d] Delete  [↑/↓] Select ",
                 modal.rules.len()
             ))
             .style(if is_rules_focused {
@@ -921,31 +1180,60 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(Color::DarkGray)
             });
 
-        let rows = modal.rules.iter().enumerate().map(|(i, r)| {
-            let is_sel = i == modal.selected_rule_index && is_rules_focused;
-            let prefix = if is_sel { "▶ " } else { "  " };
-            let cells = vec![
-                Span::raw(format!("{}{}", prefix, i + 1)),
-                Span::styled(r.proto.to_uppercase(), Style::default().fg(Color::Cyan)),
-                Span::styled(
-                    r.host.to_string(),
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    r.guest.to_string(),
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ];
-            let mut row = Row::new(cells).height(1);
-            if is_sel {
-                row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
-            }
-            row
-        });
+        let mut all_rows: Vec<Row> = modal
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let is_sel = i == modal.selected_rule_index && is_rules_focused;
+                let prefix = if is_sel { "▶ " } else { "  " };
+                let cells = vec![
+                    Span::raw(format!("{}{}", prefix, i + 1)),
+                    Span::styled(r.proto.to_uppercase(), Style::default().fg(Color::Cyan)),
+                    Span::styled(
+                        r.host.to_string(),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        r.guest.to_string(),
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                let mut row = Row::new(cells).height(1);
+                if is_sel {
+                    row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
+                }
+                row
+            })
+            .collect();
+
+        // Final row: [ + Add New Rule... ]
+        let is_add_sel = modal.selected_rule_index == modal.rules.len() && is_rules_focused;
+        let add_prefix = if is_add_sel { "▶ " } else { "  " };
+        let add_cells = vec![
+            Span::styled(
+                format!("{}+", add_prefix),
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "[ + Add New Rule... ]",
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "(Type custom ports below or press 'a')",
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::raw(""),
+        ];
+        let mut add_row = Row::new(add_cells).height(1);
+        if is_add_sel {
+            add_row = add_row.style(Style::default().bg(Color::Rgb(20, 50, 30)));
+        }
+        all_rows.push(add_row);
 
         let header = Row::new(vec!["#", "Protocol", "Host Port", "Guest Port"])
             .style(
@@ -962,7 +1250,7 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
             Constraint::Percentage(33),
         ];
 
-        let table = Table::new(rows, widths).header(header).block(rules_block);
+        let table = Table::new(all_rows, widths).header(header).block(rules_block);
         frame.render_widget(table, chunks[1]);
 
         // 3. Custom Rule Adder Bar
@@ -996,25 +1284,57 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(Color::Green)
         };
 
-        let add_line = Line::from(vec![
+        let add_btn_text = if let Some(idx) = modal.editing_rule_index {
+            format!(" [ Save Changes to Rule #{} ] ", idx + 1)
+        } else {
+            " [ + Add as New Rule ] ".to_string()
+        };
+
+        let (form_title, form_color) = if let Some(idx) = modal.editing_rule_index {
+            (
+                format!(
+                    " [EDITING RULE #{}] (Press 'a' or select '+' to Add New) ",
+                    idx + 1
+                ),
+                Color::Yellow,
+            )
+        } else {
+            (
+                " [ADDING NEW RULE] (Tab to navigate, Enter to submit) ".to_string(),
+                Color::Green,
+            )
+        };
+
+        let host_warn = modal.current_host_warning();
+        let mut add_spans = vec![
             Span::raw("Proto: "),
             Span::styled(
                 format!("[ {} ]", modal.input_proto.to_uppercase()),
                 proto_style,
             ),
-            Span::raw(" (Space to toggle)   "),
+            Span::raw(" (Space)   "),
             Span::raw("Host: "),
             Span::styled(format!("[ {:<5} ]", modal.input_host), host_style),
             Span::raw("   Guest: "),
             Span::styled(format!("[ {:<5} ]", modal.input_guest), guest_style),
             Span::raw("   "),
-            Span::styled(" [ + Add Rule ] ", add_btn_style),
-        ]);
+            Span::styled(add_btn_text, add_btn_style),
+        ];
+        if let Some(w) = &host_warn {
+            add_spans.push(Span::styled(
+                format!("  ⚠ {}", w),
+                Style::default()
+                    .fg(Color::LightRed)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        let add_line = Line::from(add_spans);
 
         let add_p = Paragraph::new(add_line).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Custom Rule (Tab to navigate) "),
+                .title(form_title)
+                .style(Style::default().fg(form_color)),
         );
         frame.render_widget(add_p, chunks[2]);
 
@@ -1030,7 +1350,7 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
 
         let mut done_spans = vec![
             Span::raw("    "),
-            Span::styled(" [ Done / Save Rules ] ", done_style),
+            Span::styled(" [ Done / Save Rules & Return (Esc) ] ", done_style),
         ];
 
         if let Some(err) = &modal.error_message {
@@ -1062,7 +1382,7 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
         let drives_block = Block::default()
             .borders(Borders::ALL)
             .title(format!(
-                " Configured Storage Devices ({}) - [Enter/e] Edit  [d] Delete  [↑/↓] Select ",
+                " Configured Storage Devices ({}) — [Enter] Edit/Add  [a] Add New  [d] Delete  [↑/↓] Select ",
                 sm.drives.len()
             ))
             .style(if is_drives_focused {
@@ -1071,40 +1391,115 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(Color::Cyan)
             });
 
-        let rows = sm.drives.iter().enumerate().map(|(i, d)| {
-            let is_sel = i == sm.selected_drive_index && is_drives_focused;
-            let prefix = if is_sel { "▶ " } else { "  " };
+        let mut all_rows: Vec<Row> = sm
+            .drives
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let is_sel = i == sm.selected_drive_index && is_drives_focused;
+                let prefix = if is_sel { "▶ " } else { "  " };
 
-            let flags = format!(
-                "{}{}",
-                if d.overlay { "[overlay] " } else { "" },
-                if d.readonly { "[ro]" } else { "[rw]" }
-            );
+                let flags = format!(
+                    "{}{}",
+                    if d.overlay { "[overlay] " } else { "" },
+                    if d.readonly { "[ro]" } else { "[rw]" }
+                );
 
-            let serial_str = d.serial.as_deref().unwrap_or("-");
+                let sector_str = match d.sector_size {
+                    512 => "512 B".to_string(),
+                    1024 => "1 KB".to_string(),
+                    2048 => "2 KB".to_string(),
+                    4096 => "4 KB".to_string(),
+                    8192 => "8 KB".to_string(),
+                    16384 => "16 KB".to_string(),
+                    other => format!("{} B", other),
+                };
+                let paths_val = d.effective_paths();
+                let paths_str = if paths_val > 1 {
+                    format!("{} paths", paths_val)
+                } else {
+                    "1 (Single)".to_string()
+                };
 
-            let cells = vec![
-                Span::raw(format!("{}{}", prefix, i + 1)),
-                Span::styled(format!("{:?}", d.media), Style::default().fg(Color::Cyan)),
-                Span::styled(format!("{:?}", d.bus), Style::default().fg(Color::Yellow)),
-                Span::raw(d.path.display().to_string()),
-                Span::styled(serial_str, Style::default().fg(Color::White)),
-                Span::styled(flags, Style::default().fg(Color::DarkGray)),
-            ];
+                let size_str = if d.media == crate::config::DriveMedia::Disk {
+                    if let Some(s) = d.size_gib {
+                        format!("{}G", s)
+                    } else {
+                        "20G".to_string()
+                    }
+                } else {
+                    "-".to_string()
+                };
 
-            let mut row = Row::new(cells).height(1);
-            if is_sel {
-                row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
-            }
-            row
-        });
+                let cells = vec![
+                    Span::raw(format!("{}{}", prefix, i + 1)),
+                    Span::styled(format!("{:?}", d.media), Style::default().fg(Color::Cyan)),
+                    Span::styled(format!("{:?}", d.bus), Style::default().fg(Color::Yellow)),
+                    Span::styled(size_str, Style::default().fg(Color::White)),
+                    Span::styled(
+                        sector_str,
+                        Style::default().fg(if d.sector_size == 4096 {
+                            Color::Magenta
+                        } else {
+                            Color::DarkGray
+                        }),
+                    ),
+                    Span::styled(
+                        paths_str,
+                        Style::default().fg(if paths_val > 1 {
+                            Color::Green
+                        } else {
+                            Color::DarkGray
+                        }),
+                    ),
+                    Span::raw(d.path.display().to_string()),
+                    Span::styled(flags, Style::default().fg(Color::DarkGray)),
+                ];
+
+                let mut row = Row::new(cells).height(1);
+                if is_sel {
+                    row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
+                }
+                row
+            })
+            .collect();
+
+        // Final row in table: [ + Add New Storage Device... ]
+        let is_add_sel = sm.selected_drive_index == sm.drives.len() && is_drives_focused;
+        let add_prefix = if is_add_sel { "▶ " } else { "  " };
+        let add_cells = vec![
+            Span::styled(
+                format!("{}+", add_prefix),
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "[ + Add New Storage Device... ]",
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(""),
+            Span::raw(""),
+            Span::raw(""),
+            Span::raw(""),
+            Span::styled(
+                "(Select or press 'a' to add new)",
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::raw(""),
+        ];
+        let mut add_row = Row::new(add_cells).height(1);
+        if is_add_sel {
+            add_row = add_row.style(Style::default().bg(Color::Rgb(20, 50, 30)));
+        }
+        all_rows.push(add_row);
 
         let header = Row::new(vec![
             "#",
             "Media",
             "Bus",
+            "Size",
+            "Sector",
+            "Paths",
             "Path",
-            "Serial (Multipath)",
             "Flags",
         ])
         .style(
@@ -1115,19 +1510,28 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
         .height(1);
 
         let widths = [
-            Constraint::Percentage(6),
-            Constraint::Percentage(10),
-            Constraint::Percentage(10),
-            Constraint::Percentage(42),
-            Constraint::Percentage(18),
+            Constraint::Percentage(4),
+            Constraint::Percentage(8),
+            Constraint::Percentage(8),
+            Constraint::Percentage(8),
+            Constraint::Percentage(8),
             Constraint::Percentage(14),
+            Constraint::Percentage(40),
+            Constraint::Percentage(10),
         ];
 
-        let table = Table::new(rows, widths).header(header).block(drives_block);
+        let table = Table::new(all_rows, widths).header(header).block(drives_block);
         frame.render_widget(table, chunks[0]);
 
         // 2. Add Drive Inputs Bar
         let p_style = if sm.focused == StorageFocus::InputPath {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        };
+        let sz_style = if sm.focused == StorageFocus::InputSize {
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD)
@@ -1148,7 +1552,14 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
         } else {
             Style::default().fg(Color::White)
         };
-        let ser_style = if sm.focused == StorageFocus::InputSerial {
+        let sec_style = if sm.focused == StorageFocus::InputSectorSize {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        };
+        let paths_style = if sm.focused == StorageFocus::InputPaths {
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD)
@@ -1178,36 +1589,61 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(Color::Green)
         };
 
-        let line1 = Line::from(vec![
-            Span::raw("Path: "),
-            Span::styled(format!("[ {:<35} ]", sm.input_path), p_style),
-            Span::raw(" (F2 Browse)   "),
-            Span::raw("Media: "),
-            Span::styled(format!("[ {:?} ]", sm.input_media), m_style),
-            Span::raw("   Bus: "),
-            Span::styled(format!("[ {:?} ]", sm.input_bus), b_style),
-        ]);
+        let sector_label = match sm.input_sector_size {
+            512 => "[ 512 B ]".to_string(),
+            4096 => "[ 4 KB (4Kn) ]".to_string(),
+            2048 => "[ 2 KB (Optical) ]".to_string(),
+            1024 => "[ 1 KB ]".to_string(),
+            8192 => "[ 8 KB ]".to_string(),
+            16384 => "[ 16 KB ]".to_string(),
+            other => format!("[ {} B ]", other),
+        };
+
+        let paths_label = if sm.input_paths > 1 {
+            format!("[ {} (Multipath) ]", sm.input_paths)
+        } else {
+            "[ 1 (Single) ]".to_string()
+        };
 
         let add_btn_text = if let Some(idx) = sm.editing_drive_index {
-            format!(" [ Save Drive #{} ] ", idx + 1)
+            format!(" [ Save Changes to Drive #{} ] ", idx + 1)
         } else {
-            " [ + Add Drive ] ".to_string()
+            " [ + Add as New Drive ] ".to_string()
         };
 
-        let form_title = if let Some(idx) = sm.editing_drive_index {
-            format!(
-                " Edit Storage Device #{} (Tab to navigate, Space to toggle) ",
-                idx + 1
+        let (form_title, form_color) = if let Some(idx) = sm.editing_drive_index {
+            (
+                format!(
+                    " [EDITING DRIVE #{}] (Press 'a' or select '+' row to Add New) ",
+                    idx + 1
+                ),
+                Color::Yellow,
             )
         } else {
-            " Add Storage Device (Tab to navigate, Space to toggle) ".to_string()
+            (
+                " [ADDING NEW DEVICE] (Fill in fields and click '+ Add as New Drive') "
+                    .to_string(),
+                Color::Green,
+            )
         };
 
+        let line1 = Line::from(vec![
+            Span::raw("Path: "),
+            Span::styled(format!("[ {:<24} ]", sm.input_path), p_style),
+            Span::raw(" (F2)   Size: "),
+            Span::styled(format!("[ {:>3} ]", sm.input_size_gib), sz_style),
+            Span::raw(" GiB (+/-)   Media: "),
+            Span::styled(format!("[ {:?} ]", sm.input_media), m_style),
+        ]);
+
         let line2 = Line::from(vec![
-            Span::raw("Serial: "),
-            Span::styled(format!("[ {:<16} ]", sm.input_serial), ser_style),
-            Span::raw(" (Multipath)   "),
-            Span::raw("Overlay: "),
+            Span::raw("Bus: "),
+            Span::styled(format!("[ {:?} ]", sm.input_bus), b_style),
+            Span::raw("   Sector: "),
+            Span::styled(sector_label, sec_style),
+            Span::raw("   Paths: "),
+            Span::styled(paths_label, paths_style),
+            Span::raw("   Overlay: "),
             Span::styled(if sm.input_overlay { "[YES]" } else { "[NO]" }, ov_style),
             Span::raw("   ReadOnly: "),
             Span::styled(if sm.input_readonly { "[YES]" } else { "[NO]" }, ro_style),
@@ -1215,8 +1651,12 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(add_btn_text, add_btn_style),
         ]);
 
-        let add_p = Paragraph::new(vec![line1, line2])
-            .block(Block::default().borders(Borders::ALL).title(form_title));
+        let add_p = Paragraph::new(vec![line1, line2]).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(form_title)
+                .style(Style::default().fg(form_color)),
+        );
         frame.render_widget(add_p, chunks[1]);
 
         // 3. Done Button & Error
@@ -1231,7 +1671,7 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
 
         let mut done_spans = vec![
             Span::raw("    "),
-            Span::styled(" [ Done / Save Drives ] ", done_style),
+            Span::styled(" [ Done / Save & Return (Esc) ] ", done_style),
         ];
 
         if let Some(err) = &sm.error_message {
@@ -1263,7 +1703,7 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
         let nics_block = Block::default()
             .borders(Borders::ALL)
             .title(format!(
-                " Configured Network Interfaces ({}) - [Enter/e] Edit  [d] Delete  [↑/↓] Select ",
+                " Configured Network Interfaces ({}) — [Enter/e] Edit  [a] Add New  [d] Delete  [↑/↓] Select ",
                 nm.networks.len()
             ))
             .style(if is_nics_focused {
@@ -1272,34 +1712,66 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(Color::Cyan)
             });
 
-        let rows = nm.networks.iter().enumerate().map(|(i, n)| {
-            let is_sel = i == nm.selected_nic_index && is_nics_focused;
-            let prefix = if is_sel { "▶ " } else { "  " };
+        let mut all_rows: Vec<Row> = nm
+            .networks
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let is_sel = i == nm.selected_nic_index && is_nics_focused;
+                let prefix = if is_sel { "▶ " } else { "  " };
 
-            let type_str = match n.network_type {
-                crate::config::NetworkType::User => {
-                    format!("User NAT (Subnet 10.0.{}.0/24)", 2 + i)
+                let type_str = match n.network_type {
+                    crate::config::NetworkType::User => {
+                        format!("User NAT (Subnet 10.0.{}.0/24)", 2 + i)
+                    }
+                    crate::config::NetworkType::Isolated => {
+                        format!("Isolated VLAN (mcast 230.0.0.1:{})", 1234 + i)
+                    }
+                    crate::config::NetworkType::Tap => {
+                        format!("Host TAP ({})", n.tap_ifname.as_deref().unwrap_or("tap0"))
+                    }
+                };
+
+                let mac_str = n.mac.as_deref().unwrap_or("auto");
+
+                let cells = vec![
+                    Span::raw(format!("{}nic{}", prefix, i)),
+                    Span::styled(n.model.clone(), Style::default().fg(Color::Cyan)),
+                    Span::styled(type_str, Style::default().fg(Color::Yellow)),
+                    Span::styled(mac_str, Style::default().fg(Color::White)),
+                ];
+
+                let mut row = Row::new(cells).height(1);
+                if is_sel {
+                    row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
                 }
-                crate::config::NetworkType::Isolated => {
-                    format!("Isolated VLAN (mcast 230.0.0.1:{})", 1234 + i)
-                }
-            };
+                row
+            })
+            .collect();
 
-            let mac_str = n.mac.as_deref().unwrap_or("auto");
-
-            let cells = vec![
-                Span::raw(format!("{}nic{}", prefix, i)),
-                Span::styled(n.model.clone(), Style::default().fg(Color::Cyan)),
-                Span::styled(type_str, Style::default().fg(Color::Yellow)),
-                Span::styled(mac_str, Style::default().fg(Color::White)),
-            ];
-
-            let mut row = Row::new(cells).height(1);
-            if is_sel {
-                row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
-            }
-            row
-        });
+        // Final row: [ + Add New Network Interface... ]
+        let is_add_sel = nm.selected_nic_index == nm.networks.len() && is_nics_focused;
+        let add_prefix = if is_add_sel { "▶ " } else { "  " };
+        let add_cells = vec![
+            Span::styled(
+                format!("{}+", add_prefix),
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "[ + Add New Network Interface... ]",
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "(Select or press 'a' to add new)",
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::raw(""),
+        ];
+        let mut add_row = Row::new(add_cells).height(1);
+        if is_add_sel {
+            add_row = add_row.style(Style::default().bg(Color::Rgb(20, 50, 30)));
+        }
+        all_rows.push(add_row);
 
         let header = Row::new(vec![
             "Device ID",
@@ -1321,7 +1793,7 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
             Constraint::Percentage(25),
         ];
 
-        let table = Table::new(rows, widths).header(header).block(nics_block);
+        let table = Table::new(all_rows, widths).header(header).block(nics_block);
         frame.render_widget(table, chunks[0]);
 
         // 2. Add NIC Inputs Bar
@@ -1356,15 +1828,24 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
         };
 
         let add_btn_text = if let Some(idx) = nm.editing_nic_index {
-            format!(" [ Save nic{} ] ", idx)
+            format!(" [ Save Changes to nic{} ] ", idx)
         } else {
-            " [ + Add NIC ] ".to_string()
+            " [ + Add as New NIC ] ".to_string()
         };
 
-        let form_title = if let Some(idx) = nm.editing_nic_index {
-            format!(" Edit Network Interface nic{} (Tab to navigate) ", idx)
+        let (form_title, form_color) = if let Some(idx) = nm.editing_nic_index {
+            (
+                format!(
+                    " [EDITING nic{}] (Press 'a' or select '+' to Add New) ",
+                    idx
+                ),
+                Color::Yellow,
+            )
         } else {
-            " Add Network Interface (Tab to navigate) ".to_string()
+            (
+                " [ADDING NEW INTERFACE] (Tab to navigate, Enter to submit) ".to_string(),
+                Color::Green,
+            )
         };
 
         let add_line = Line::from(vec![
@@ -1378,6 +1859,7 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
                     match nm.input_type {
                         crate::config::NetworkType::User => "User NAT",
                         crate::config::NetworkType::Isolated => "Isolated VLAN",
+                        crate::config::NetworkType::Tap => "Host TAP",
                     }
                 ),
                 type_style,
@@ -1388,8 +1870,12 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(add_btn_text, add_btn_style),
         ]);
 
-        let add_p = Paragraph::new(add_line)
-            .block(Block::default().borders(Borders::ALL).title(form_title));
+        let add_p = Paragraph::new(add_line).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(form_title)
+                .style(Style::default().fg(form_color)),
+        );
         frame.render_widget(add_p, chunks[1]);
 
         // 3. Done Button & Error
@@ -1404,7 +1890,7 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
 
         let mut done_spans = vec![
             Span::raw("    "),
-            Span::styled(" [ Done / Save Interfaces ] ", done_style),
+            Span::styled(" [ Done / Save & Return (Esc) ] ", done_style),
         ];
 
         if let Some(err) = &nm.error_message {
@@ -1510,8 +1996,8 @@ fn render_command_inspect_popup(frame: &mut Frame, app: &App, area: Rect) {
             .title(format!(" Full QEMU Command: [{}] ", vm.config.name))
             .style(Style::default().fg(Color::Cyan));
 
-        let popup_width = 110.min(area.width.saturating_sub(4));
-        let popup_height = 18.min(area.height.saturating_sub(4));
+        let popup_width = 110.min(area.width.saturating_sub(4)).max(20);
+        let popup_height = 20.min(area.height.saturating_sub(4)).max(6);
         let popup_x = (area.width.saturating_sub(popup_width)) / 2;
         let popup_y = (area.height.saturating_sub(popup_height)) / 2;
         let popup_area = Rect::new(popup_x, popup_y, popup_width, popup_height);
@@ -1523,7 +2009,7 @@ fn render_command_inspect_popup(frame: &mut Frame, app: &App, area: Rect) {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Min(4),    // Command text
+                Constraint::Min(3),    // Command text
                 Constraint::Length(1), // Footer hint
             ])
             .margin(1)
@@ -1531,11 +2017,20 @@ fn render_command_inspect_popup(frame: &mut Frame, app: &App, area: Rect) {
 
         let cmd_p = Paragraph::new(qemu_cmd)
             .style(Style::default().fg(Color::White))
+            .scroll((app.cmd_inspect_scroll, 0))
             .wrap(Wrap { trim: false });
 
+        let hint_text = if app.cmd_inspect_scroll > 0 {
+            format!(
+                "[↑/↓/PgUp/PgDn] Scroll (+{})   [Esc/o] Close",
+                app.cmd_inspect_scroll
+            )
+        } else {
+            "[↑/↓/PgUp/PgDn] Scroll   [Esc/o] Close".to_string()
+        };
         let hint_p = Paragraph::new(Span::styled(
-            "Press [Esc] or [o] to close",
-            Style::default().fg(Color::DarkGray),
+            hint_text,
+            Style::default().fg(Color::Yellow),
         ));
 
         let outer_p = Paragraph::new("").block(block);

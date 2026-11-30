@@ -19,6 +19,9 @@ pub enum FormField {
     NetworkInterfaces,
     PortForwards,
     SpiceEnabled,
+    TpmEnabled,
+    IpmiBmc,
+    Watchdog,
     Submit,
     Cancel,
 }
@@ -34,6 +37,9 @@ impl FormField {
             FormField::NetworkInterfaces,
             FormField::PortForwards,
             FormField::SpiceEnabled,
+            FormField::TpmEnabled,
+            FormField::IpmiBmc,
+            FormField::Watchdog,
             FormField::Submit,
             FormField::Cancel,
         ]
@@ -72,11 +78,34 @@ pub struct CreateVmForm {
     pub port_forwards: Vec<PortForward>,
     pub spice_enabled: bool,
     pub spice_port: u16,
+    pub tpm_enabled: bool,
+    pub ipmi_bmc: bool,
+    pub watchdog: bool,
     pub focused_field: FormField,
     pub host_cpus: usize,
     pub host_memory_mib: Option<u64>,
     pub mode: WizardMode,
     pub error_message: Option<String>,
+}
+
+pub fn next_available_ssh_port(existing_machines: &[MachineConfig]) -> u16 {
+    let mut candidate = 2222u16;
+    loop {
+        let is_taken_by_vm = existing_machines.iter().any(|m| {
+            m.port_forwards
+                .iter()
+                .any(|pf| pf.host == candidate && pf.proto == "tcp")
+        });
+        let is_bound_on_host = std::net::TcpListener::bind(("127.0.0.1", candidate)).is_err();
+
+        if !is_taken_by_vm && !is_bound_on_host {
+            return candidate;
+        }
+        candidate += 1;
+        if candidate > 2300 {
+            return 2222;
+        }
+    }
 }
 
 pub fn next_available_spice_port(existing_machines: &[MachineConfig]) -> u16 {
@@ -106,6 +135,7 @@ impl CreateVmForm {
         let host_cpus = host_cpu_cores();
         let host_memory_mib = host_total_memory_mib();
         let spice_port = next_available_spice_port(existing_machines);
+        let ssh_port = next_available_ssh_port(existing_machines);
 
         Self {
             name: "new-vm".to_string(),
@@ -114,20 +144,27 @@ impl CreateVmForm {
             memory_mib: "2048".to_string(),
             drives: vec![DriveConfig {
                 path: default_disk,
+                size_gib: Some(20),
                 media: DriveMedia::Disk,
                 bus: DriveBus::Virtio,
                 serial: None,
+                paths: 1,
+                multipath: false,
+                sector_size: 512,
                 overlay: true,
                 readonly: false,
             }],
             networks: vec![NetworkConfig::default()],
             port_forwards: vec![PortForward {
-                host: 2222,
+                host: ssh_port,
                 guest: 22,
                 proto: "tcp".to_string(),
             }],
             spice_enabled: true,
             spice_port,
+            tpm_enabled: true,
+            ipmi_bmc: false,
+            watchdog: false,
             focused_field: FormField::Name,
             host_cpus,
             host_memory_mib,
@@ -153,6 +190,9 @@ impl CreateVmForm {
             port_forwards: config.port_forwards.clone(),
             spice_enabled,
             spice_port,
+            tpm_enabled: config.tpm_enabled,
+            ipmi_bmc: config.ipmi_bmc,
+            watchdog: config.watchdog,
             focused_field: FormField::Name,
             host_cpus,
             host_memory_mib,
@@ -248,6 +288,20 @@ impl CreateVmForm {
         None
     }
 
+    pub fn uefi_missing_warning(&self) -> Option<String> {
+        if self.firmware != Firmware::Bios
+            && crate::qemu::builder::find_uefi_firmware(
+                self.firmware == Firmware::UefiSecureBoot,
+            )
+            .is_none()
+            && crate::qemu::builder::find_single_uefi_rom().is_none()
+        {
+            Some("⚠ OVMF missing on host (install 'qemu-ovmf-x86_64' or use BIOS)".to_string())
+        } else {
+            None
+        }
+    }
+
     pub fn cpu_warning(&self) -> Option<String> {
         if let Ok(v) = self.vcpu.parse::<usize>() {
             if v > self.host_cpus {
@@ -330,11 +384,21 @@ impl CreateVmForm {
             FormField::Firmware => {
                 self.firmware = match self.firmware {
                     Firmware::Bios => Firmware::Uefi,
-                    Firmware::Uefi => Firmware::Bios,
+                    Firmware::Uefi => Firmware::UefiSecureBoot,
+                    Firmware::UefiSecureBoot => Firmware::Bios,
                 };
             }
             FormField::SpiceEnabled => {
                 self.spice_enabled = !self.spice_enabled;
+            }
+            FormField::TpmEnabled => {
+                self.tpm_enabled = !self.tpm_enabled;
+            }
+            FormField::IpmiBmc => {
+                self.ipmi_bmc = !self.ipmi_bmc;
+            }
+            FormField::Watchdog => {
+                self.watchdog = !self.watchdog;
             }
             _ => {}
         }
@@ -352,10 +416,15 @@ impl CreateVmForm {
             }
             FormField::MemoryMib => {
                 let cur = self.memory_mib.parse::<u64>().unwrap_or(2048);
+                let powers: [u64; 10] = [
+                    512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
+                ];
                 if forward {
-                    self.memory_mib = (cur + 1024).to_string();
-                } else if cur > 1024 {
-                    self.memory_mib = (cur - 1024).to_string();
+                    let next = powers.iter().copied().find(|&p| p > cur).unwrap_or(cur * 2);
+                    self.memory_mib = next.to_string();
+                } else {
+                    let prev = powers.iter().copied().rfind(|&p| p < cur).unwrap_or(512);
+                    self.memory_mib = prev.to_string();
                 }
             }
             FormField::SpiceEnabled => {
@@ -426,36 +495,104 @@ impl CreateVmForm {
             }
         }
 
-        // Provision/create any disks in drives that do not exist yet
+        // Provision/create/resize any disks in drives
         for drive in &self.drives {
-            if drive.media == DriveMedia::Disk && !drive.path.exists() {
-                if let Some(parent) = drive.path.parent() {
-                    fs::create_dir_all(parent).map_err(|source| {
-                        VmCreationError::DiskDirCreation {
-                            path: parent.to_path_buf(),
+            if drive.media == DriveMedia::Disk {
+                let target_size = drive.size_gib.unwrap_or(20);
+                if !drive.path.exists() {
+                    if let Some(parent) = drive.path.parent() {
+                        fs::create_dir_all(parent).map_err(|source| {
+                            VmCreationError::DiskDirCreation {
+                                path: parent.to_path_buf(),
+                                source,
+                            }
+                        })?;
+                    }
+                    tracing::info!(
+                        disk = %drive.path.display(),
+                        size_gib = target_size,
+                        "Auto-creating qcow2 disk image"
+                    );
+                    let output = Command::new("qemu-img")
+                        .args([
+                            "create",
+                            "-f",
+                            "qcow2",
+                            drive.path.to_str().unwrap(),
+                            &format!("{}G", target_size),
+                        ])
+                        .output()
+                        .await
+                        .map_err(|source| VmCreationError::DiskCommandSpawn {
+                            path: drive.path.clone(),
                             source,
-                        }
-                    })?;
-                }
-                tracing::info!(
-                    disk = %drive.path.display(),
-                    "Auto-creating qcow2 disk image (20G default)"
-                );
-                let output = Command::new("qemu-img")
-                    .args(["create", "-f", "qcow2", drive.path.to_str().unwrap(), "20G"])
-                    .output()
-                    .await
-                    .map_err(|source| VmCreationError::DiskCommandSpawn {
-                        path: drive.path.clone(),
-                        source,
-                    })?;
+                        })?;
 
-                if !output.status.success() {
-                    let err = String::from_utf8_lossy(&output.stderr);
-                    return Err(VmCreationError::DiskCreateFailed {
-                        path: drive.path.clone(),
-                        details: err.trim().to_string(),
-                    });
+                    if !output.status.success() {
+                        let err = String::from_utf8_lossy(&output.stderr);
+                        return Err(VmCreationError::DiskCreateFailed {
+                            path: drive.path.clone(),
+                            details: err.trim().to_string(),
+                        });
+                    }
+                } else if let Ok(meta) = fs::metadata(&drive.path) {
+                    let cur_size = meta.len().div_ceil(1024 * 1024 * 1024).max(1);
+                    if target_size > cur_size {
+                        tracing::info!(
+                            disk = %drive.path.display(),
+                            cur_size,
+                            target_size,
+                            "Resizing (expanding) existing disk image"
+                        );
+                        let output = Command::new("qemu-img")
+                            .args([
+                                "resize",
+                                drive.path.to_str().unwrap(),
+                                &format!("{}G", target_size),
+                            ])
+                            .output()
+                            .await
+                            .map_err(|source| VmCreationError::DiskCommandSpawn {
+                                path: drive.path.clone(),
+                                source,
+                            })?;
+
+                        if !output.status.success() {
+                            let err = String::from_utf8_lossy(&output.stderr);
+                            return Err(VmCreationError::DiskCreateFailed {
+                                path: drive.path.clone(),
+                                details: format!("qemu-img resize failed: {}", err),
+                            });
+                        }
+                    } else if target_size < cur_size {
+                        tracing::warn!(
+                            disk = %drive.path.display(),
+                            cur_size,
+                            target_size,
+                            "Shrinking existing disk image (--shrink)"
+                        );
+                        let output = Command::new("qemu-img")
+                            .args([
+                                "resize",
+                                "--shrink",
+                                drive.path.to_str().unwrap(),
+                                &format!("{}G", target_size),
+                            ])
+                            .output()
+                            .await
+                            .map_err(|source| VmCreationError::DiskCommandSpawn {
+                                path: drive.path.clone(),
+                                source,
+                            })?;
+
+                        if !output.status.success() {
+                            let err = String::from_utf8_lossy(&output.stderr);
+                            return Err(VmCreationError::DiskCreateFailed {
+                                path: drive.path.clone(),
+                                details: format!("qemu-img shrink failed: {}", err),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -480,6 +617,9 @@ impl CreateVmForm {
             networks: self.networks.clone(),
             port_forwards: self.port_forwards.clone(),
             spice,
+            tpm_enabled: self.tpm_enabled,
+            ipmi_bmc: self.ipmi_bmc,
+            watchdog: self.watchdog,
         };
 
         config.save_to_file(&target_config_path)?;
@@ -508,12 +648,33 @@ mod tests {
 
         form.focused_field = FormField::Firmware;
         form.toggle_or_cycle();
+        assert_eq!(form.firmware, Firmware::UefiSecureBoot);
+
+        form.toggle_or_cycle();
         assert_eq!(form.firmware, Firmware::Bios);
+
+        form.toggle_or_cycle();
+        assert_eq!(form.firmware, Firmware::Uefi);
 
         form.focused_field = FormField::SpiceEnabled;
         assert!(form.spice_enabled);
         form.toggle_or_cycle();
         assert!(!form.spice_enabled);
+
+        form.focused_field = FormField::TpmEnabled;
+        assert!(form.tpm_enabled);
+        form.toggle_or_cycle();
+        assert!(!form.tpm_enabled);
+
+        form.focused_field = FormField::IpmiBmc;
+        assert!(!form.ipmi_bmc);
+        form.toggle_or_cycle();
+        assert!(form.ipmi_bmc);
+
+        form.focused_field = FormField::Watchdog;
+        assert!(!form.watchdog);
+        form.toggle_or_cycle();
+        assert!(form.watchdog);
     }
 
     #[tokio::test]
@@ -536,9 +697,13 @@ mod tests {
         let mut form = CreateVmForm::new(&default_dir, &[]);
         form.drives = vec![DriveConfig {
             path: PathBuf::from("/images/shared.qcow2"),
+            size_gib: Some(20),
             media: DriveMedia::Disk,
             bus: DriveBus::Virtio,
             serial: None,
+            paths: 1,
+            multipath: false,
+            sector_size: 512,
             overlay: false,
             readonly: false,
         }];
@@ -552,9 +717,13 @@ mod tests {
             boot_order: None,
             drives: vec![DriveConfig {
                 path: PathBuf::from("/images/shared.qcow2"),
+                size_gib: Some(20),
                 media: DriveMedia::Disk,
                 bus: DriveBus::Virtio,
                 serial: None,
+                paths: 1,
+                multipath: false,
+                sector_size: 512,
                 overlay: false,
                 readonly: false,
             }],
@@ -568,6 +737,9 @@ mod tests {
                 enabled: true,
                 port: 5900,
             }),
+            tpm_enabled: false,
+            ipmi_bmc: false,
+            watchdog: false,
         };
 
         // Shared disk write conflict detected
@@ -605,6 +777,8 @@ mod tests {
 
         form.focused_field = FormField::MemoryMib;
         form.step_focused_value(true);
-        assert_eq!(form.memory_mib, "3072");
+        assert_eq!(form.memory_mib, "4096");
+        form.step_focused_value(false);
+        assert_eq!(form.memory_mib, "2048");
     }
 }

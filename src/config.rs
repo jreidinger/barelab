@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub enum Firmware {
     Bios,
     Uefi,
+    #[serde(rename = "uefi-secboot")]
+    UefiSecureBoot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -31,15 +33,42 @@ pub enum DriveBus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DriveConfig {
     pub path: PathBuf,
+    pub size_gib: Option<u64>,
     #[serde(default = "default_drive_media")]
     pub media: DriveMedia,
     #[serde(default = "default_drive_bus")]
     pub bus: DriveBus,
     pub serial: Option<String>,
+    #[serde(default = "default_paths")]
+    pub paths: u32,
+    #[serde(default)]
+    pub multipath: bool,
+    #[serde(default = "default_sector_size")]
+    pub sector_size: u32,
     #[serde(default)]
     pub overlay: bool,
     #[serde(default)]
     pub readonly: bool,
+}
+
+fn default_paths() -> u32 {
+    1
+}
+
+impl DriveConfig {
+    pub fn effective_paths(&self) -> u32 {
+        if self.paths > 1 {
+            self.paths
+        } else if self.multipath {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+fn default_sector_size() -> u32 {
+    512
 }
 
 fn default_drive_media() -> DriveMedia {
@@ -67,6 +96,7 @@ fn default_protocol() -> String {
 pub enum NetworkType {
     User,
     Isolated,
+    Tap,
 }
 
 fn default_network_type() -> NetworkType {
@@ -79,6 +109,7 @@ pub struct NetworkConfig {
     pub enabled: bool,
     #[serde(default = "default_network_type")]
     pub network_type: NetworkType,
+    pub tap_ifname: Option<String>,
     pub mac: Option<String>,
     #[serde(default = "default_net_model")]
     pub model: String,
@@ -97,6 +128,7 @@ impl Default for NetworkConfig {
         Self {
             enabled: true,
             network_type: NetworkType::User,
+            tap_ifname: None,
             mac: None,
             model: default_net_model(),
         }
@@ -134,6 +166,12 @@ pub struct MachineConfig {
     #[serde(default)]
     pub port_forwards: Vec<PortForward>,
     pub spice: Option<SpiceConfig>,
+    #[serde(default)]
+    pub tpm_enabled: bool,
+    #[serde(default)]
+    pub ipmi_bmc: bool,
+    #[serde(default)]
+    pub watchdog: bool,
 }
 
 fn default_networks() -> Vec<NetworkConfig> {
@@ -337,5 +375,52 @@ mod tests {
         assert_eq!(config.drives[0].serial.as_deref(), Some("DISK-SERIAL-1234"));
         assert_eq!(config.drives[1].bus, DriveBus::Sata);
         assert_eq!(config.drives[1].serial.as_deref(), Some("DISK-SERIAL-1234"));
+    }
+
+    #[test]
+    fn test_direct_multipath_and_4kn_serde() {
+        let json = r#"{
+            "name": "enterprise-san-test",
+            "drives": [
+                {
+                    "path": "/images/san.qcow2",
+                    "bus": "scsi",
+                    "multipath": true,
+                    "sector_size": 4096
+                }
+            ]
+        }"#;
+
+        let config: MachineConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.drives.len(), 1);
+        assert!(config.drives[0].multipath);
+        assert_eq!(config.drives[0].sector_size, 4096);
+    }
+
+    #[test]
+    fn test_baremetal_hardware_serde() {
+        let json = r#"{
+            "name": "server-proliant-dl380",
+            "firmware": "uefi-secboot",
+            "tpm_enabled": true,
+            "ipmi_bmc": true,
+            "watchdog": true,
+            "networks": [
+                {
+                    "enabled": true,
+                    "network_type": "tap",
+                    "tap_ifname": "tap0",
+                    "model": "virtio-net-pci"
+                }
+            ]
+        }"#;
+
+        let config: MachineConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.firmware, Firmware::UefiSecureBoot);
+        assert!(config.tpm_enabled);
+        assert!(config.ipmi_bmc);
+        assert!(config.watchdog);
+        assert_eq!(config.networks[0].network_type, NetworkType::Tap);
+        assert_eq!(config.networks[0].tap_ifname.as_deref(), Some("tap0"));
     }
 }

@@ -119,7 +119,9 @@ impl FileBrowser {
 
         for (i, entry) in self.entries.iter().enumerate() {
             if entry.is_parent {
-                matches.push(i);
+                if f == "." || f == ".." {
+                    matches.push(i);
+                }
                 continue;
             }
             let name_lower = entry.name.to_lowercase();
@@ -242,5 +244,34 @@ mod tests {
         assert_eq!(browser.filter, "n");
         browser.clear_filter();
         assert!(browser.filter.is_empty());
+    }
+
+    #[test]
+    fn test_file_browser_filter_skips_parent_dir() {
+        let temp_dir = std::env::temp_dir();
+        let mut browser = FileBrowser::new(&temp_dir, "test-vm", BrowserTarget::DiskPath);
+        browser.entries = vec![
+            FileBrowserEntry {
+                path: PathBuf::from("/"),
+                name: ".. (Parent Directory)".to_string(),
+                is_dir: true,
+                is_parent: true,
+            },
+            FileBrowserEntry {
+                path: PathBuf::from("/test-image.qcow2"),
+                name: "test-image.qcow2".to_string(),
+                is_dir: false,
+                is_parent: false,
+            },
+        ];
+
+        // Without filter, both .. and test-image are present
+        assert_eq!(browser.filtered_indices().len(), 2);
+
+        // When typing 'test', '..' is skipped and test-image is at index 0
+        browser.add_filter_char('t');
+        let filtered = browser.filtered_indices();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0], 1); // points to test-image.qcow2
     }
 }

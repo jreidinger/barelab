@@ -124,9 +124,14 @@ impl QmpClient {
                     return Err(QmpError::CommandFailed {
                         command: cmd.execute.clone(),
                         details: format!("{:?}", error),
-                    })
+                    });
                 }
-                QmpMessage::Event { .. } => continue,
+                QmpMessage::Event { event, data } => {
+                    if event == "WATCHDOG" {
+                        tracing::warn!("Hardware Watchdog timer expired! QEMU triggered reset action: {:?}", data);
+                    }
+                    continue;
+                }
                 QmpMessage::Greeting { .. } => continue,
             }
         }

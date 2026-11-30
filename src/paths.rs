@@ -69,4 +69,12 @@ impl AppPaths {
     pub fn pid_file_path(&self, vm_name: &str) -> PathBuf {
         self.runtime_dir.join(format!("{}.pid", vm_name))
     }
+
+    pub fn tpm_socket_path(&self, vm_name: &str) -> PathBuf {
+        self.runtime_dir.join(format!("{}.tpm.sock", vm_name))
+    }
+
+    pub fn tpm_dir(&self, vm_name: &str) -> PathBuf {
+        self.runtime_dir.join(format!("{}-tpm", vm_name))
+    }
 }

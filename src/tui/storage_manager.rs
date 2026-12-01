@@ -3,22 +3,24 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub fn get_disk_virtual_size_gib(p: &Path) -> Option<u64> {
-    if !p.exists() || !p.is_file() {
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// Exact virtual size in bytes. qcow2: from the header; otherwise file length (raw).
+pub fn get_disk_virtual_size_bytes(p: &Path) -> Option<u64> {
+    if !p.is_file() {
         return None;
     }
     let mut file = fs::File::open(p).ok()?;
     let mut header = [0u8; 32];
     if file.read_exact(&mut header).is_ok() && &header[0..4] == b"QFI\xfb" {
         // qcow2 header stores exact virtual size in bytes at offset 24..32 (big-endian u64)
-        let size_bytes = u64::from_be_bytes(header[24..32].try_into().unwrap());
-        let size_gib = size_bytes / (1024 * 1024 * 1024);
-        return Some(size_gib.max(1));
+        return Some(u64::from_be_bytes(header[24..32].try_into().unwrap()));
     }
-    // Fallback for raw disk images: file length divided by 1 GiB
-    let meta_len = file.metadata().ok()?.len();
-    let size_gib = meta_len / (1024 * 1024 * 1024);
-    Some(size_gib.max(1))
+    Some(file.metadata().ok()?.len())
+}
+
+pub fn get_disk_virtual_size_gib(p: &Path) -> Option<u64> {
+    get_disk_virtual_size_bytes(p).map(|b| (b / GIB).max(1))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

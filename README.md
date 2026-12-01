@@ -123,6 +123,20 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
   ```
   *(To control the VM from the host over RMCP+ LAN with `ipmitool -I lanplus -p 6230`, run VirtualBMC on the host: `pip install virtualbmc && vbmc add <vm> --port 6230 && vbmc start <vm>`).*
 
+## Host TAP & Enterprise Proxy Testing
+
+Using an HTTP proxy allows testing OS installer network installations without setting up IP routing (`net.ipv4.ip_forward=1`) or `MASQUERADE` on your host:
+
+1. **Launch a Proxy on the Host:**
+   ```bash
+   podman run -d --net=host --name test-proxy vimagick/tinyproxy
+   ```
+2. **Point Installer Boot Cmdline:**
+   - **User NAT (Slirp):** `proxy=http://10.0.2.2:8888`
+   - **Host TAP (`tap0`):** `proxy=http://<host-tap-ip>:8888` (e.g. `proxy=http://192.168.100.1:8888`)
+3. **Why it Bypasses Masquerade:**
+   The guest communicates only with your host's local IP across `tap0`. The host proxy downloads all packages using your host's normal internet connection and streams them back to the guest. No NAT or packet forwarding is required.
+
 ## Debugging
 
 `barelab` logs directly to systemd's journal via `tracing-journald` with the syslog identifier `barelab`.

@@ -45,20 +45,24 @@ impl FormField {
         ]
     }
 
-    pub fn next(&self) -> Self {
+    pub fn next(&self, has_user_nat: bool) -> Self {
         let all = Self::all();
         let idx = all.iter().position(|f| f == self).unwrap_or(0);
-        all[(idx + 1) % all.len()]
+        let mut next_idx = (idx + 1) % all.len();
+        if !has_user_nat && all[next_idx] == FormField::PortForwards {
+            next_idx = (next_idx + 1) % all.len();
+        }
+        all[next_idx]
     }
 
-    pub fn prev(&self) -> Self {
+    pub fn prev(&self, has_user_nat: bool) -> Self {
         let all = Self::all();
         let idx = all.iter().position(|f| f == self).unwrap_or(0);
-        if idx == 0 {
-            all[all.len() - 1]
-        } else {
-            all[idx - 1]
+        let mut prev_idx = if idx == 0 { all.len() - 1 } else { idx - 1 };
+        if !has_user_nat && all[prev_idx] == FormField::PortForwards {
+            prev_idx = if prev_idx == 0 { all.len() - 1 } else { prev_idx - 1 };
         }
+        all[prev_idx]
     }
 }
 
@@ -86,6 +90,37 @@ pub struct CreateVmForm {
     pub host_memory_mib: Option<u64>,
     pub mode: WizardMode,
     pub error_message: Option<String>,
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DiskAction {
+    Create { size_gib: u64 },
+    Grow { size_gib: u64 },
+    Keep,
+    Shrink { current_gib: u64, requested_gib: u64 },
+}
+
+/// Decide what to do with a disk. `requested_gib == None` means "no opinion":
+/// create new disks at 20 GiB, never touch existing ones. An explicit smaller
+/// request shrinks the disk (destructive; the UI warns about it beforehand).
+/// Sizes are compared on the exact virtual size (not allocated file size).
+pub fn plan_disk_action(requested_gib: Option<u64>, current_bytes: Option<u64>) -> DiskAction {
+    match (requested_gib, current_bytes) {
+        (r, None) => DiskAction::Create { size_gib: r.unwrap_or(20) },
+        (None, Some(_)) => DiskAction::Keep,
+        (Some(r), Some(cur)) => {
+            let cur_gib = cur / GIB; // floor: matches what the UI displays
+            if r.saturating_mul(GIB) > cur {
+                DiskAction::Grow { size_gib: r }
+            } else if r < cur_gib {
+                DiskAction::Shrink { current_gib: cur_gib, requested_gib: r }
+            } else {
+                DiskAction::Keep
+            }
+        }
+    }
 }
 
 pub fn next_available_ssh_port(existing_machines: &[MachineConfig]) -> u16 {
@@ -232,6 +267,12 @@ impl CreateVmForm {
         None
     }
 
+    pub fn has_user_nat_network(&self) -> bool {
+        self.networks
+            .iter()
+            .any(|n| n.enabled && n.network_type == crate::config::NetworkType::User)
+    }
+
     pub fn port_conflict_warning(&self, other_machines: &[MachineConfig]) -> Option<String> {
         for pf in &self.port_forwards {
             for other in other_machines {
@@ -257,6 +298,35 @@ impl CreateVmForm {
             }
         }
         None
+    }
+
+    /// Warns about drives whose requested size is smaller than the existing image.
+    pub fn disk_shrink_warning(&self) -> Option<String> {
+        let shrinks: Vec<String> = self
+            .drives
+            .iter()
+            .filter(|d| d.media == DriveMedia::Disk)
+            .filter_map(|d| {
+                let cur = crate::tui::storage_manager::get_disk_virtual_size_bytes(&d.path);
+                match plan_disk_action(d.size_gib, cur) {
+                    DiskAction::Shrink { current_gib, requested_gib } => Some(format!(
+                        "{} {}G -> {}G",
+                        d.path.file_name().unwrap_or_default().to_string_lossy(),
+                        current_gib,
+                        requested_gib
+                    )),
+                    _ => None,
+                }
+            })
+            .collect();
+        if shrinks.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "⚠ Saving will SHRINK disk(s), destroying data: {}",
+                shrinks.join(", ")
+            ))
+        }
     }
 
     pub fn spice_conflict_warning(&self, other_machines: &[MachineConfig]) -> Option<String> {
@@ -489,17 +559,28 @@ impl CreateVmForm {
                             target_config_path.display()
                         )));
                     }
-                    let old_path = paths.config_dir.join(format!("{}.json", original_name));
-                    let _ = fs::remove_file(old_path);
                 }
             }
         }
 
-        // Provision/create/resize any disks in drives
-        for drive in &self.drives {
-            if drive.media == DriveMedia::Disk {
-                let target_size = drive.size_gib.unwrap_or(20);
-                if !drive.path.exists() {
+        // Pre-flight: decide every disk action before touching anything.
+        let plans: Vec<_> = self
+            .drives
+            .iter()
+            .filter(|d| d.media == DriveMedia::Disk)
+            .map(|d| {
+                let plan = plan_disk_action(
+                    d.size_gib,
+                    crate::tui::storage_manager::get_disk_virtual_size_bytes(&d.path),
+                );
+                (d, plan)
+            })
+            .collect();
+
+        for (drive, plan) in plans {
+            let path_str = drive.path.to_string_lossy().into_owned();
+            let (args, what): (Vec<String>, &str) = match plan {
+                DiskAction::Create { size_gib } => {
                     if let Some(parent) = drive.path.parent() {
                         fs::create_dir_all(parent).map_err(|source| {
                             VmCreationError::DiskDirCreation {
@@ -508,92 +589,56 @@ impl CreateVmForm {
                             }
                         })?;
                     }
-                    tracing::info!(
-                        disk = %drive.path.display(),
-                        size_gib = target_size,
-                        "Auto-creating qcow2 disk image"
-                    );
-                    let output = Command::new("qemu-img")
-                        .args([
-                            "create",
-                            "-f",
-                            "qcow2",
-                            drive.path.to_str().unwrap(),
-                            &format!("{}G", target_size),
-                        ])
-                        .output()
-                        .await
-                        .map_err(|source| VmCreationError::DiskCommandSpawn {
-                            path: drive.path.clone(),
-                            source,
-                        })?;
-
-                    if !output.status.success() {
-                        let err = String::from_utf8_lossy(&output.stderr);
-                        return Err(VmCreationError::DiskCreateFailed {
-                            path: drive.path.clone(),
-                            details: err.trim().to_string(),
-                        });
-                    }
-                } else if let Ok(meta) = fs::metadata(&drive.path) {
-                    let cur_size = meta.len().div_ceil(1024 * 1024 * 1024).max(1);
-                    if target_size > cur_size {
-                        tracing::info!(
-                            disk = %drive.path.display(),
-                            cur_size,
-                            target_size,
-                            "Resizing (expanding) existing disk image"
-                        );
-                        let output = Command::new("qemu-img")
-                            .args([
-                                "resize",
-                                drive.path.to_str().unwrap(),
-                                &format!("{}G", target_size),
-                            ])
-                            .output()
-                            .await
-                            .map_err(|source| VmCreationError::DiskCommandSpawn {
-                                path: drive.path.clone(),
-                                source,
-                            })?;
-
-                        if !output.status.success() {
-                            let err = String::from_utf8_lossy(&output.stderr);
-                            return Err(VmCreationError::DiskCreateFailed {
-                                path: drive.path.clone(),
-                                details: format!("qemu-img resize failed: {}", err),
-                            });
-                        }
-                    } else if target_size < cur_size {
-                        tracing::warn!(
-                            disk = %drive.path.display(),
-                            cur_size,
-                            target_size,
-                            "Shrinking existing disk image (--shrink)"
-                        );
-                        let output = Command::new("qemu-img")
-                            .args([
-                                "resize",
-                                "--shrink",
-                                drive.path.to_str().unwrap(),
-                                &format!("{}G", target_size),
-                            ])
-                            .output()
-                            .await
-                            .map_err(|source| VmCreationError::DiskCommandSpawn {
-                                path: drive.path.clone(),
-                                source,
-                            })?;
-
-                        if !output.status.success() {
-                            let err = String::from_utf8_lossy(&output.stderr);
-                            return Err(VmCreationError::DiskCreateFailed {
-                                path: drive.path.clone(),
-                                details: format!("qemu-img shrink failed: {}", err),
-                            });
-                        }
-                    }
+                    tracing::info!(disk = %path_str, size_gib, "Auto-creating qcow2 disk image");
+                    (
+                        vec![
+                            "create".into(),
+                            "-f".into(),
+                            "qcow2".into(),
+                            path_str.clone(),
+                            format!("{}G", size_gib),
+                        ],
+                        "create",
+                    )
                 }
+                DiskAction::Grow { size_gib } => {
+                    tracing::info!(disk = %path_str, size_gib, "Growing existing disk image");
+                    (
+                        vec!["resize".into(), path_str.clone(), format!("{}G", size_gib)],
+                        "resize",
+                    )
+                }
+                DiskAction::Shrink { current_gib, requested_gib } => {
+                    tracing::warn!(
+                        disk = %path_str, current_gib, requested_gib,
+                        "Shrinking existing disk image (--shrink); guest data may be lost"
+                    );
+                    (
+                        vec![
+                            "resize".into(),
+                            "--shrink".into(),
+                            path_str.clone(),
+                            format!("{}G", requested_gib),
+                        ],
+                        "shrink",
+                    )
+                }
+                DiskAction::Keep => continue,
+            };
+            let output = Command::new("qemu-img")
+                .args(&args)
+                .output()
+                .await
+                .map_err(|source| VmCreationError::DiskCommandSpawn {
+                    path: drive.path.clone(),
+                    source,
+                })?;
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr);
+                return Err(VmCreationError::DiskCreateFailed {
+                    path: drive.path.clone(),
+                    details: format!("qemu-img {} failed: {}", what, err.trim()),
+                });
             }
         }
 
@@ -622,7 +667,17 @@ impl CreateVmForm {
             watchdog: self.watchdog,
         };
 
+        // Write the new config first; only then drop the old file on rename, so a
+        // failure anywhere above leaves the original config intact.
         config.save_to_file(&target_config_path)?;
+        if let WizardMode::Edit { original_name } = &self.mode {
+            if original_name != name {
+                let old_path = paths.config_dir.join(format!("{}.json", original_name));
+                if let Err(e) = fs::remove_file(&old_path) {
+                    tracing::warn!(path = %old_path.display(), error = %e, "Failed to remove old config after rename");
+                }
+            }
+        }
         tracing::info!(name = %config.name, path = %target_config_path.display(), "Saved machine configuration");
         Ok(config)
     }
@@ -636,8 +691,17 @@ mod tests {
     #[test]
     fn test_form_field_navigation() {
         let field = FormField::Name;
-        assert_eq!(field.next(), FormField::Firmware);
-        assert_eq!(field.prev(), FormField::Cancel);
+        assert_eq!(field.next(true), FormField::Firmware);
+        assert_eq!(field.prev(true), FormField::Cancel);
+
+        // Skips PortForwards when has_user_nat is false
+        let net_field = FormField::NetworkInterfaces;
+        assert_eq!(net_field.next(true), FormField::PortForwards);
+        assert_eq!(net_field.next(false), FormField::SpiceEnabled);
+
+        let spice_field = FormField::SpiceEnabled;
+        assert_eq!(spice_field.prev(true), FormField::PortForwards);
+        assert_eq!(spice_field.prev(false), FormField::NetworkInterfaces);
     }
 
     #[test]
@@ -780,5 +844,21 @@ mod tests {
         assert_eq!(form.memory_mib, "4096");
         form.step_focused_value(false);
         assert_eq!(form.memory_mib, "2048");
+    }
+
+    #[test]
+    fn test_plan_disk_action() {
+        assert_eq!(plan_disk_action(None, None), DiskAction::Create { size_gib: 20 });
+        assert_eq!(plan_disk_action(Some(5), None), DiskAction::Create { size_gib: 5 });
+        // existing disk, no size requested: leave alone (previously shrunk to 20G!)
+        assert_eq!(plan_disk_action(None, Some(100 * GIB)), DiskAction::Keep);
+        assert_eq!(plan_disk_action(Some(20), Some(20 * GIB)), DiskAction::Keep);
+        // UI shows floor(20.5)=20; saving unchanged must not error or resize
+        assert_eq!(plan_disk_action(Some(20), Some(20 * GIB + GIB / 2)), DiskAction::Keep);
+        assert_eq!(plan_disk_action(Some(30), Some(20 * GIB)), DiskAction::Grow { size_gib: 30 });
+        assert_eq!(
+            plan_disk_action(Some(20), Some(100 * GIB)),
+            DiskAction::Shrink { current_gib: 100, requested_gib: 20 }
+        );
     }
 }

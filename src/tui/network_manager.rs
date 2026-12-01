@@ -5,6 +5,7 @@ pub enum NetworkFocus {
     NicsList,
     InputModel,
     InputType,
+    InputTapIfname,
     InputMac,
     BtnAdd,
     BtnDone,
@@ -16,26 +17,31 @@ impl NetworkFocus {
             NetworkFocus::NicsList,
             NetworkFocus::InputModel,
             NetworkFocus::InputType,
+            NetworkFocus::InputTapIfname,
             NetworkFocus::InputMac,
             NetworkFocus::BtnAdd,
             NetworkFocus::BtnDone,
         ]
     }
 
-    pub fn next(&self) -> Self {
+    pub fn next(&self, is_tap: bool) -> Self {
         let all = Self::all();
         let idx = all.iter().position(|f| f == self).unwrap_or(0);
-        all[(idx + 1) % all.len()]
+        let mut next_idx = (idx + 1) % all.len();
+        if !is_tap && all[next_idx] == NetworkFocus::InputTapIfname {
+            next_idx = (next_idx + 1) % all.len();
+        }
+        all[next_idx]
     }
 
-    pub fn prev(&self) -> Self {
+    pub fn prev(&self, is_tap: bool) -> Self {
         let all = Self::all();
         let idx = all.iter().position(|f| f == self).unwrap_or(0);
-        if idx == 0 {
-            all[all.len() - 1]
-        } else {
-            all[idx - 1]
+        let mut prev_idx = if idx == 0 { all.len() - 1 } else { idx - 1 };
+        if !is_tap && all[prev_idx] == NetworkFocus::InputTapIfname {
+            prev_idx = if prev_idx == 0 { all.len() - 1 } else { prev_idx - 1 };
         }
+        all[prev_idx]
     }
 }
 
@@ -47,13 +53,20 @@ pub struct NetworkManagerModal {
 
     pub input_model: String,
     pub input_type: NetworkType,
+    pub input_tap_ifname: String,
     pub input_mac: String,
 
+    pub host_tap_devices: Vec<String>,
     pub error_message: Option<String>,
 }
 
 impl NetworkManagerModal {
     pub fn new(initial_networks: Vec<NetworkConfig>) -> Self {
+        let host_tap_devices = crate::system::list_host_tap_devices();
+        let default_tap = host_tap_devices
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "tap0".to_string());
         let mut modal = Self {
             networks: initial_networks,
             selected_nic_index: 0,
@@ -62,8 +75,10 @@ impl NetworkManagerModal {
 
             input_model: "virtio-net-pci".to_string(),
             input_type: NetworkType::User,
+            input_tap_ifname: default_tap,
             input_mac: String::new(),
 
+            host_tap_devices,
             error_message: None,
         };
         modal.sync_form_to_selection();
@@ -80,11 +95,22 @@ impl NetworkManagerModal {
             self.editing_nic_index = Some(self.selected_nic_index);
             self.input_model = nic.model.clone();
             self.input_type = nic.network_type.clone();
+            self.input_tap_ifname = nic.tap_ifname.clone().unwrap_or_else(|| {
+                self.host_tap_devices
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "tap0".to_string())
+            });
             self.input_mac = nic.mac.clone().unwrap_or_default();
         } else {
             self.editing_nic_index = None;
             self.input_model = "virtio-net-pci".to_string();
             self.input_type = NetworkType::User;
+            self.input_tap_ifname = self
+                .host_tap_devices
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "tap0".to_string());
             self.input_mac = String::new();
         }
         self.error_message = None;
@@ -140,6 +166,19 @@ impl NetworkManagerModal {
         self.input_model = models[(cur_idx + 1) % models.len()].to_string();
     }
 
+    pub fn cycle_tap_device(&mut self) {
+        if self.host_tap_devices.is_empty() {
+            return;
+        }
+        let cur_idx = self
+            .host_tap_devices
+            .iter()
+            .position(|d| d == &self.input_tap_ifname)
+            .unwrap_or(0);
+        self.input_tap_ifname =
+            self.host_tap_devices[(cur_idx + 1) % self.host_tap_devices.len()].clone();
+    }
+
     pub fn toggle_type(&mut self) {
         self.input_type = match self.input_type {
             NetworkType::User => NetworkType::Isolated,
@@ -155,9 +194,13 @@ impl NetworkManagerModal {
             Some(self.input_mac.trim().to_string())
         };
 
-        let nic_idx = self.editing_nic_index.unwrap_or(self.networks.len());
         let tap_ifname = if self.input_type == NetworkType::Tap {
-            Some(format!("tap{}", nic_idx))
+            let name = self.input_tap_ifname.trim();
+            Some(if name.is_empty() {
+                "tap0".to_string()
+            } else {
+                name.to_string()
+            })
         } else {
             None
         };

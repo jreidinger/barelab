@@ -313,8 +313,8 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             Span::styled(boot, Style::default().fg(app.theme.fg_primary)),
         ]));
 
-        // Port forwards
-        if !vm.config.port_forwards.is_empty() {
+        // Port forwards (only active if User NAT network is present)
+        if vm.config.has_user_nat_network() && !vm.config.port_forwards.is_empty() {
             let pf_str = vm
                 .config
                 .port_forwards
@@ -447,36 +447,66 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             .find(|n| n.network_type == crate::config::NetworkType::Tap);
         if let Some(tn) = tap_nic {
             let ifname = tn.tap_ifname.as_deref().unwrap_or("tap0");
+            let ip_info = crate::system::get_interface_ipv4(ifname);
+            let (host_ip_str, guest_ip_str) = if let Some(info) = &ip_info {
+                (
+                    format!("{}/{}", info.ip, info.prefix_len),
+                    "192.168.100.2/24".to_string(),
+                )
+            } else {
+                (
+                    "unassigned (setup: sudo ip addr add 192.168.100.1/24 dev tap0)".to_string(),
+                    "192.168.100.2/24".to_string(),
+                )
+            };
+
             glines.push(Line::from(vec![
                 Span::styled(
-                    "◆ Network Throttling (Host TAP):",
+                    format!("◆ Network Throttling & Host TAP ({}):", ifname),
                     Style::default()
                         .fg(app.theme.accent_cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]));
             glines.push(Line::from(vec![
-                Span::styled("  Host setup: ", Style::default().fg(app.theme.fg_secondary).add_modifier(Modifier::BOLD)),
                 Span::styled(
-                    format!(
-                        "sudo ip tuntap add dev {} mode tap user $USER && sudo ip link set dev {} up",
-                        ifname, ifname
-                    ),
+                    "  Host / GW IP:     ",
+                    Style::default()
+                        .fg(app.theme.fg_secondary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    host_ip_str,
                     Style::default()
                         .fg(app.theme.fg_primary)
                         .add_modifier(Modifier::BOLD),
                 ),
+                Span::styled(
+                    "   Suggested Guest IP: ",
+                    Style::default()
+                        .fg(app.theme.fg_secondary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    guest_ip_str,
+                    Style::default()
+                        .fg(app.theme.accent_yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
             ]));
             glines.push(Line::from(vec![
-                Span::styled("  Throttle:   ", Style::default().fg(app.theme.fg_secondary).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "  Throttle link:    ",
+                    Style::default()
+                        .fg(app.theme.fg_secondary)
+                        .add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(
                     format!(
                         "sudo tc qdisc add dev {} root tbf rate 1mbit burst 32kbit latency 400ms",
                         ifname
                     ),
-                    Style::default()
-                        .fg(app.theme.accent_yellow)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(app.theme.accent_yellow),
                 ),
             ]));
         } else {
@@ -495,6 +525,25 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
         }
 
         // 2. Enterprise Proxy Testing
+        let (proxy_ip_str, proxy_hint_str) = if let Some(tn) = tap_nic {
+            let ifname = tn.tap_ifname.as_deref().unwrap_or("tap0");
+            let host_ip = crate::system::get_interface_ipv4(ifname)
+                .map(|info| info.ip)
+                .unwrap_or_else(|| "192.168.100.1".to_string());
+            (
+                format!("proxy=http://{}:8888", host_ip),
+                format!(
+                    " (points to host {} via {}; bypasses NAT/masquerade).",
+                    host_ip, ifname
+                ),
+            )
+        } else {
+            (
+                "proxy=http://10.0.2.2:8888".to_string(),
+                " (points to host port 8888 via Slirp gateway).".to_string(),
+            )
+        };
+
         glines.push(Line::from(""));
         glines.push(Line::from(vec![
             Span::styled(
@@ -505,27 +554,125 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             ),
         ]));
         glines.push(Line::from(vec![
-            Span::styled("  1. Host proxy:   ", Style::default().fg(app.theme.fg_secondary).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "  1. Host proxy:   ",
+                Style::default()
+                    .fg(app.theme.fg_secondary)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(
                 "podman run -d --net=host vimagick/tinyproxy",
                 Style::default()
                     .fg(app.theme.fg_primary)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" (or: zypper in tinyproxy)", Style::default().fg(app.theme.fg_muted)),
+            Span::styled(
+                " (or: zypper in tinyproxy)",
+                Style::default().fg(app.theme.fg_muted),
+            ),
         ]));
         glines.push(Line::from(vec![
-            Span::styled("  2. In installer: ", Style::default().fg(app.theme.fg_secondary).add_modifier(Modifier::BOLD)),
             Span::styled(
-                "proxy=http://10.0.2.2:8888",
+                "  2. In installer: ",
+                Style::default()
+                    .fg(app.theme.fg_secondary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                proxy_ip_str,
                 Style::default()
                     .fg(app.theme.accent_yellow)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" (points to host port 8888 via Slirp).", Style::default().fg(app.theme.fg_muted)),
+            Span::styled(proxy_hint_str, Style::default().fg(app.theme.fg_muted)),
         ]));
 
-        // 3. USB Boot / Target Disk Ambiguity
+        // 3. Inbound Guest Access & Port Forwards
+        glines.push(Line::from(""));
+        if let Some(tn) = tap_nic {
+            let ifname = tn.tap_ifname.as_deref().unwrap_or("tap0");
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "◆ Inbound Guest Access (Host TAP Mode):",
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "  Direct access to Guest IP: ",
+                    Style::default().fg(app.theme.fg_secondary),
+                ),
+                Span::styled(
+                    "ssh root@192.168.100.2",
+                    Style::default()
+                        .fg(app.theme.fg_primary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "  │  Web: ",
+                    Style::default().fg(app.theme.fg_secondary),
+                ),
+                Span::styled(
+                    "https://192.168.100.2/",
+                    Style::default()
+                        .fg(app.theme.accent_yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            glines.push(Line::from(vec![
+                Span::styled(
+                    format!(
+                        "  (Direct Layer-2 on {}; QEMU localhost port forwarding is not used).",
+                        ifname
+                    ),
+                    Style::default().fg(app.theme.fg_muted),
+                ),
+            ]));
+        } else if !vm.config.port_forwards.is_empty() {
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "◆ Inbound Guest Access (User NAT Port Forwards):",
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            for pf in &vm.config.port_forwards {
+                let cmd_str = match pf.guest {
+                    22 => format!("ssh -p {} root@localhost", pf.host),
+                    80 => format!("http://localhost:{}/", pf.host),
+                    443 => format!("https://localhost:{}/ (use 'https://')", pf.host),
+                    _ => format!("localhost:{} -> guest:{}", pf.host, pf.guest),
+                };
+                glines.push(Line::from(vec![
+                    Span::styled(
+                        format!(
+                            "  {}/{} -> {}: ",
+                            pf.proto.to_uppercase(),
+                            pf.host,
+                            pf.guest
+                        ),
+                        Style::default().fg(app.theme.fg_secondary),
+                    ),
+                    Span::styled(
+                        cmd_str,
+                        Style::default()
+                            .fg(app.theme.fg_primary)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            }
+            glines.push(Line::from(vec![
+                Span::styled(
+                    "  (Requires corresponding service e.g. sshd or web server active inside guest).",
+                    Style::default().fg(app.theme.fg_muted),
+                ),
+            ]));
+        }
+
+        // 4. USB Boot / Target Disk Ambiguity
         let has_usb = vm
             .config
             .drives
@@ -552,7 +699,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             )));
         }
 
-        // 4. Server Hardware Inspection & Testing (From Host)
+        // 5. Server Hardware Inspection & Testing (From Host)
         glines.push(Line::from(""));
         glines.push(Line::from(vec![
             Span::styled(
@@ -836,7 +983,9 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
 
     let other_machines: Vec<crate::config::MachineConfig> =
         app.vms.iter().map(|v| v.config.clone()).collect();
-    let disk_conflict = form.disk_write_conflict_warning(&other_machines);
+    let disk_conflict = form
+        .disk_shrink_warning()
+        .or_else(|| form.disk_write_conflict_warning(&other_machines));
     let port_conflict = form.port_conflict_warning(&other_machines);
 
     let mut lines = Vec::new();
@@ -959,14 +1108,46 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
         None,
     ));
 
-    let pf_summary = format!("{} rule(s) configured", form.port_forwards.len());
-    lines.push(make_field(
-        "7. Port Forwarding:",
-        &pf_summary,
-        FormField::PortForwards,
-        "Enter or F4 to configure rules",
-        port_conflict.as_deref(),
-    ));
+    if !form.has_user_nat_network() {
+        let is_all_tap = !form.networks.is_empty()
+            && form
+                .networks
+                .iter()
+                .all(|n| n.network_type == crate::config::NetworkType::Tap);
+        let msg = if is_all_tap {
+            "[ Disabled (Direct access via Guest IP on TAP) ]"
+        } else if !form.networks.is_empty()
+            && form
+                .networks
+                .iter()
+                .all(|n| n.network_type == crate::config::NetworkType::Isolated)
+        {
+            "[ Disabled (Isolated VLAN has no host access) ]"
+        } else {
+            "[ Disabled (Requires User NAT network) ]"
+        };
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "7. Port Forwarding:       ",
+                Style::default().fg(app.theme.fg_muted),
+            ),
+            Span::styled(msg, Style::default().fg(app.theme.fg_muted)),
+            Span::styled(
+                "  (F3 to add User NAT NIC)",
+                Style::default().fg(app.theme.fg_muted),
+            ),
+        ]));
+    } else {
+        let pf_summary = format!("{} rule(s) configured", form.port_forwards.len());
+        lines.push(make_field(
+            "7. Port Forwarding:",
+            &pf_summary,
+            FormField::PortForwards,
+            "Enter or F4 to configure rules",
+            port_conflict.as_deref(),
+        ));
+    }
 
     let spice_conflict = form.spice_conflict_warning(&other_machines);
     let spice_val = if form.spice_enabled {
@@ -1253,10 +1434,16 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(Color::Magenta),
             ),
         ]);
+        let has_user_nat = app.create_form.has_user_nat_network();
+        let presets_title = if has_user_nat {
+            " Quick Presets (Press 1, 2, or 3) ".to_string()
+        } else {
+            " Quick Presets [ℹ Rules apply when a 'User NAT' interface is present] ".to_string()
+        };
         let presets_p = Paragraph::new(presets_text).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Quick Presets (Press 1, 2, or 3) "),
+                .title(presets_title),
         );
         frame.render_widget(presets_p, chunks[0]);
 
@@ -1705,7 +1892,20 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
             " [ + Add as New Drive ] ".to_string()
         };
 
-        let (form_title, form_color) = if let Some(idx) = sm.editing_drive_index {
+        let shrink_pending = match (sm.existing_disk_size_gib, sm.input_size_gib.parse::<u64>()) {
+            (Some(cur), Ok(req)) if sm.input_media == crate::config::DriveMedia::Disk => req < cur,
+            _ => false,
+        };
+        let (form_title, form_color) = if shrink_pending {
+            (
+                format!(
+                    " ⚠ SHRINKING existing {} GiB disk to {} GiB will destroy data! ",
+                    sm.existing_disk_size_gib.unwrap_or(0),
+                    sm.input_size_gib
+                ),
+                Color::Red,
+            )
+        } else if let Some(idx) = sm.editing_drive_index {
             (
                 format!(
                     " [EDITING DRIVE #{}] (Press 'a' or select '+' row to Add New) ",
@@ -1822,7 +2022,15 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
                         format!("Isolated VLAN (mcast 230.0.0.1:{})", 1234 + i)
                     }
                     crate::config::NetworkType::Tap => {
-                        format!("Host TAP ({})", n.tap_ifname.as_deref().unwrap_or("tap0"))
+                        let ifname = n.tap_ifname.as_deref().unwrap_or("tap0");
+                        if let Some(info) = crate::system::get_interface_ipv4(ifname) {
+                            format!(
+                                "Host TAP ({} - Host/GW: {}/{} │ Guest GW: {})",
+                                ifname, info.ip, info.prefix_len, info.ip
+                            )
+                        } else {
+                            format!("Host TAP ({} - No IP assigned on host)", ifname)
+                        }
                     }
                 };
 
@@ -1870,7 +2078,7 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
         let header = Row::new(vec![
             "Device ID",
             "Model",
-            "Network Type / Subnet",
+            "Network Type / Subnet / Gateway",
             "MAC Address",
         ])
         .style(
@@ -1881,10 +2089,10 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
         .height(1);
 
         let widths = [
-            Constraint::Percentage(15),
-            Constraint::Percentage(25),
-            Constraint::Percentage(35),
-            Constraint::Percentage(25),
+            Constraint::Percentage(10),
+            Constraint::Percentage(20),
+            Constraint::Percentage(50),
+            Constraint::Percentage(20),
         ];
 
         let table = Table::new(all_rows, widths).header(header).block(nics_block);
@@ -1893,32 +2101,39 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
         // 2. Add NIC Inputs Bar
         let mod_style = if nm.focused == NetworkFocus::InputModel {
             Style::default()
-                .fg(Color::Yellow)
+                .fg(app.theme.accent_yellow)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(app.theme.fg_primary)
         };
         let type_style = if nm.focused == NetworkFocus::InputType {
             Style::default()
-                .fg(Color::Yellow)
+                .fg(app.theme.accent_yellow)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(app.theme.fg_primary)
+        };
+        let tap_style = if nm.focused == NetworkFocus::InputTapIfname {
+            Style::default()
+                .fg(app.theme.accent_yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(app.theme.fg_primary)
         };
         let mac_style = if nm.focused == NetworkFocus::InputMac {
             Style::default()
-                .fg(Color::Yellow)
+                .fg(app.theme.accent_yellow)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(app.theme.fg_primary)
         };
         let add_btn_style = if nm.focused == NetworkFocus::BtnAdd {
             Style::default()
                 .fg(Color::Black)
-                .bg(Color::Green)
+                .bg(app.theme.accent_green)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::Green)
+            Style::default().fg(app.theme.accent_green)
         };
 
         let add_btn_text = if let Some(idx) = nm.editing_nic_index {
@@ -1933,19 +2148,19 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
                     " [EDITING nic{}] (Press 'a' or select '+' to Add New) ",
                     idx
                 ),
-                Color::Yellow,
+                app.theme.accent_yellow,
             )
         } else {
             (
                 " [ADDING NEW INTERFACE] (Tab to navigate, Enter to submit) ".to_string(),
-                Color::Green,
+                app.theme.accent_green,
             )
         };
 
-        let add_line = Line::from(vec![
+        let mut add_spans = vec![
             Span::raw("Model: "),
             Span::styled(format!("[ {} ]", nm.input_model), mod_style),
-            Span::raw(" (Enter/Space to cycle)   "),
+            Span::raw(" (Space)   "),
             Span::raw("Type: "),
             Span::styled(
                 format!(
@@ -1958,11 +2173,42 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
                 ),
                 type_style,
             ),
-            Span::raw("   MAC: "),
-            Span::styled(format!("[ {:<17} ]", nm.input_mac), mac_style),
-            Span::raw("   "),
-            Span::styled(add_btn_text, add_btn_style),
-        ]);
+            Span::raw(" (Space)   "),
+        ];
+
+        if nm.input_type == crate::config::NetworkType::Tap {
+            add_spans.push(Span::raw("TAP Dev: "));
+            add_spans.push(Span::styled(
+                format!("[ {} ]", nm.input_tap_ifname),
+                tap_style,
+            ));
+            add_spans.push(Span::raw(" (Space to cycle)   "));
+
+            let tap_info = crate::system::get_interface_ipv4(&nm.input_tap_ifname);
+            if let Some(info) = tap_info {
+                add_spans.push(Span::styled(
+                    format!(
+                        "(Host/GW: {}/{} │ Guest GW: {})   ",
+                        info.ip, info.prefix_len, info.ip
+                    ),
+                    Style::default()
+                        .fg(app.theme.accent_green)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                add_spans.push(Span::styled(
+                    "(No host IP assigned)   ",
+                    Style::default().fg(app.theme.fg_muted),
+                ));
+            }
+        }
+
+        add_spans.push(Span::raw("MAC: "));
+        add_spans.push(Span::styled(format!("[ {:<17} ]", nm.input_mac), mac_style));
+        add_spans.push(Span::raw("   "));
+        add_spans.push(Span::styled(add_btn_text, add_btn_style));
+
+        let add_line = Line::from(add_spans);
 
         let add_p = Paragraph::new(add_line).block(
             Block::default()

@@ -195,6 +195,12 @@ fn default_memory_mib() -> u64 {
 }
 
 impl MachineConfig {
+    pub fn has_user_nat_network(&self) -> bool {
+        self.networks
+            .iter()
+            .any(|n| n.enabled && n.network_type == NetworkType::User)
+    }
+
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {
         let path_ref = path.as_ref();
         let content = fs::read_to_string(path_ref).map_err(|source| ConfigError::Io {
@@ -220,11 +226,20 @@ impl MachineConfig {
             })?;
         }
         let content = serde_json::to_string_pretty(self)?;
-        fs::write(path_ref, content).map_err(|source| ConfigError::Io {
-            path: path_ref.to_path_buf(),
-            action: "write",
-            source,
-        })?;
+        // Atomic replace: write a sibling temp file, then rename over the target,
+        // so a crash or full disk never leaves a truncated config behind.
+        let mut tmp_name = path_ref.as_os_str().to_owned();
+        tmp_name.push(".tmp");
+        let tmp_path = PathBuf::from(tmp_name);
+        let io_err = |path: &Path, action: &'static str| {
+            let path = path.to_path_buf();
+            move |source| ConfigError::Io { path, action, source }
+        };
+        fs::write(&tmp_path, content).map_err(io_err(&tmp_path, "write"))?;
+        if let Err(e) = fs::rename(&tmp_path, path_ref) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(io_err(path_ref, "rename into place")(e));
+        }
         Ok(())
     }
 

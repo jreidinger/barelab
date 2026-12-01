@@ -160,10 +160,12 @@ async fn handle_create_vm_keys(app: &mut App, key: KeyEvent) {
             app.active_view = ActiveView::FleetDashboard;
         }
         KeyCode::Tab | KeyCode::Down => {
-            app.create_form.focused_field = app.create_form.focused_field.next();
+            let has_nat = app.create_form.has_user_nat_network();
+            app.create_form.focused_field = app.create_form.focused_field.next(has_nat);
         }
         KeyCode::BackTab | KeyCode::Up => {
-            app.create_form.focused_field = app.create_form.focused_field.prev();
+            let has_nat = app.create_form.has_user_nat_network();
+            app.create_form.focused_field = app.create_form.focused_field.prev(has_nat);
         }
         KeyCode::Right => {
             app.create_form.step_focused_value(true);
@@ -178,7 +180,13 @@ async fn handle_create_vm_keys(app: &mut App, key: KeyEvent) {
             app.open_network_manager();
         }
         KeyCode::F(4) => {
-            app.open_port_forwarding();
+            if app.create_form.has_user_nat_network() {
+                app.open_port_forwarding();
+            } else {
+                app.status_message = Some(
+                    "Port Forwarding is disabled: this VM has no User NAT network. Attach a User NAT NIC in Network Manager (F3) to enable.".to_string(),
+                );
+            }
         }
         KeyCode::Enter => match app.create_form.focused_field {
             FormField::StorageDevices => {
@@ -188,7 +196,13 @@ async fn handle_create_vm_keys(app: &mut App, key: KeyEvent) {
                 app.open_network_manager();
             }
             FormField::PortForwards => {
-                app.open_port_forwarding();
+                if app.create_form.has_user_nat_network() {
+                    app.open_port_forwarding();
+                } else {
+                    app.status_message = Some(
+                        "Port Forwarding is disabled: this VM has no User NAT network. Attach a User NAT NIC in Network Manager (F3) to enable.".to_string(),
+                    );
+                }
             }
             FormField::Submit => {
                 app.submit_create_vm().await;
@@ -204,7 +218,8 @@ async fn handle_create_vm_keys(app: &mut App, key: KeyEvent) {
                 app.create_form.toggle_or_cycle();
             }
             _ => {
-                app.create_form.focused_field = app.create_form.focused_field.next();
+                let has_nat = app.create_form.has_user_nat_network();
+                app.create_form.focused_field = app.create_form.focused_field.next(has_nat);
             }
         },
         KeyCode::Backspace => {
@@ -219,7 +234,13 @@ async fn handle_create_vm_keys(app: &mut App, key: KeyEvent) {
                 app.open_network_manager();
             }
             FormField::PortForwards => {
-                app.open_port_forwarding();
+                if app.create_form.has_user_nat_network() {
+                    app.open_port_forwarding();
+                } else {
+                    app.status_message = Some(
+                        "Port Forwarding is disabled: this VM has no User NAT network. Attach a User NAT NIC in Network Manager (F3) to enable.".to_string(),
+                    );
+                }
             }
             FormField::Submit => {
                 app.submit_create_vm().await;
@@ -575,28 +596,29 @@ async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
 
 async fn handle_network_manager_keys(app: &mut App, key: KeyEvent) {
     if let Some(modal) = &mut app.network_modal {
+        let is_tap = modal.input_type == crate::config::NetworkType::Tap;
         match key.code {
             KeyCode::Esc => {
                 app.close_network_manager(true);
             }
             KeyCode::Tab => {
-                modal.focused = modal.focused.next();
+                modal.focused = modal.focused.next(is_tap);
             }
             KeyCode::BackTab => {
-                modal.focused = modal.focused.prev();
+                modal.focused = modal.focused.prev(is_tap);
             }
             KeyCode::Down => {
                 if modal.focused == NetworkFocus::NicsList {
                     modal.select_next_nic();
                 } else {
-                    modal.focused = modal.focused.next();
+                    modal.focused = modal.focused.next(is_tap);
                 }
             }
             KeyCode::Up => {
                 if modal.focused == NetworkFocus::NicsList {
                     modal.select_prev_nic();
                 } else {
-                    modal.focused = modal.focused.prev();
+                    modal.focused = modal.focused.prev(is_tap);
                 }
             }
             KeyCode::Delete => {
@@ -614,6 +636,9 @@ async fn handle_network_manager_keys(app: &mut App, key: KeyEvent) {
                 NetworkFocus::InputType => {
                     modal.toggle_type();
                 }
+                NetworkFocus::InputTapIfname => {
+                    modal.cycle_tap_device();
+                }
                 NetworkFocus::BtnAdd => {
                     modal.add_or_update_nic();
                 }
@@ -621,7 +646,7 @@ async fn handle_network_manager_keys(app: &mut App, key: KeyEvent) {
                     app.close_network_manager(true);
                 }
                 _ => {
-                    modal.focused = modal.focused.next();
+                    modal.focused = modal.focused.next(is_tap);
                 }
             },
             KeyCode::Char(' ') => match modal.focused {
@@ -630,6 +655,9 @@ async fn handle_network_manager_keys(app: &mut App, key: KeyEvent) {
                 }
                 NetworkFocus::InputType => {
                     modal.toggle_type();
+                }
+                NetworkFocus::InputTapIfname => {
+                    modal.cycle_tap_device();
                 }
                 NetworkFocus::BtnAdd => {
                     modal.add_or_update_nic();
@@ -640,6 +668,9 @@ async fn handle_network_manager_keys(app: &mut App, key: KeyEvent) {
                 _ => {}
             },
             KeyCode::Backspace => match modal.focused {
+                NetworkFocus::InputTapIfname => {
+                    modal.input_tap_ifname.pop();
+                }
                 NetworkFocus::InputMac => {
                     modal.input_mac.pop();
                 }
@@ -649,6 +680,12 @@ async fn handle_network_manager_keys(app: &mut App, key: KeyEvent) {
                 _ => {}
             },
             KeyCode::Char(c) => match modal.focused {
+                NetworkFocus::InputTapIfname
+                    if modal.input_tap_ifname.len() < 15
+                        && (c.is_alphanumeric() || c == '-' || c == '_') =>
+                {
+                    modal.input_tap_ifname.push(c);
+                }
                 NetworkFocus::InputMac if modal.input_mac.len() < 17 => {
                     modal.input_mac.push(c);
                 }

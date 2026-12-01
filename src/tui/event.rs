@@ -32,6 +32,9 @@ async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
         KeyCode::Char('e') => {
             app.open_edit_vm();
         }
+        KeyCode::Char('t') | KeyCode::Char('T') => {
+            app.toggle_theme();
+        }
         KeyCode::Up => {
             app.select_prev();
             app.guidance_scroll = 0;

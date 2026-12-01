@@ -118,6 +118,7 @@ pub struct App {
     pub status_message: Option<String>,
     pub guidance_scroll: u16,
     pub cmd_inspect_scroll: u16,
+    pub theme: crate::tui::theme::Theme,
     pub should_quit: bool,
 }
 
@@ -157,8 +158,17 @@ impl App {
             status_message,
             guidance_scroll: 0,
             cmd_inspect_scroll: 0,
+            theme: crate::tui::theme::Theme::auto_detect(),
             should_quit: false,
         })
+    }
+
+    pub fn toggle_theme(&mut self) {
+        self.theme.toggle();
+        self.status_message = Some(format!(
+            "Theme switched to {:?} mode.",
+            self.theme.mode
+        ));
     }
 
     pub fn open_create_vm(&mut self) {

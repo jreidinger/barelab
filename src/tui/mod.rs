@@ -5,6 +5,7 @@ pub mod file_browser;
 pub mod network_manager;
 pub mod port_forward;
 pub mod storage_manager;
+pub mod theme;
 pub mod ui;
 
 pub use app::App;

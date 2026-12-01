@@ -96,6 +96,7 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 - **Dual-Mode Serial Console:**
   - **View Mode:** Scroll and view streaming serial logs alongside VM details with automatic ANSI escape sequence sanitization (protects TUI from bootloader screen-clear codes like `\x1b[2J`).
   - **Interactive Mode:** Send keystrokes directly to the guest over the serial socket (`Ctrl-]` or `F12` to exit).
+- **Light & Dark Theme Engine (`t` key):** Complete high-contrast color palettes for both dark terminals and white/light background terminals. Auto-detects terminal background via `COLORFGBG` on startup, and toggles on the fly with the `t` key.
 - **SPICE Graphical Viewer:** Launch `remote-viewer` or `spicy` on demand (`g` key) for installer GUI testing with automatic viewer binary detection and shortcut inhibitor popup suppression (`SPICE_NOGRAB=1`).
 
 ## Testing Server Hardware from the Host
@@ -157,6 +158,7 @@ sudo zypper in virt-viewer
 | --- | --- |
 | `c` | Open Create VM Wizard |
 | `e` | Edit selected stopped VM |
+| `t` | Toggle Light / Dark color theme |
 | `↑` / `↓` | Select VM in fleet list |
 | `PgUp` / `PgDn` or `[` / `]` | Scroll Bare-Metal Testbed Guidance card |
 | `s` | Start selected VM |

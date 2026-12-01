@@ -68,11 +68,35 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
 fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     let vm_count = app.vms.len();
-    let header_text = format!(
-        " barelab │ Bare-Metal OS Installer Testbed │ {} Machines │ Config: {} ",
-        vm_count,
-        app.paths.config_dir.display()
-    );
+    let theme_mode_str = match app.theme.mode {
+        crate::tui::theme::ThemeMode::Dark => "Dark",
+        crate::tui::theme::ThemeMode::Light => "Light",
+    };
+    let header_line = Line::from(vec![
+        Span::styled(
+            " barelab ",
+            Style::default()
+                .fg(app.theme.accent_cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("│ Bare-Metal OS Installer Testbed │ "),
+        Span::styled(
+            format!("{} Machines", vm_count),
+            Style::default().fg(app.theme.fg_primary),
+        ),
+        Span::raw(" │ Config: "),
+        Span::styled(
+            app.paths.config_dir.display().to_string(),
+            Style::default().fg(app.theme.fg_secondary),
+        ),
+        Span::raw(" │ "),
+        Span::styled(
+            format!("[t] Theme: {}", theme_mode_str),
+            Style::default()
+                .fg(app.theme.accent_yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]);
 
     let header_block = Block::default()
         .borders(Borders::ALL)
@@ -80,11 +104,11 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         .title_alignment(Alignment::Left)
         .style(
             Style::default()
-                .fg(Color::Cyan)
+                .fg(app.theme.border_normal)
                 .add_modifier(Modifier::BOLD),
         );
 
-    let paragraph = Paragraph::new(header_text)
+    let paragraph = Paragraph::new(header_line)
         .block(header_block)
         .alignment(Alignment::Left);
 
@@ -115,7 +139,7 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
     .map(|h| Span::styled(*h, Style::default().add_modifier(Modifier::BOLD)));
 
     let header = Row::new(header_cells)
-        .style(Style::default().fg(Color::Yellow))
+        .style(Style::default().fg(app.theme.table_header_fg))
         .height(1)
         .bottom_margin(1);
 
@@ -124,10 +148,10 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
         let prefix = if is_selected { "> " } else { "  " };
 
         let status_color = match vm.status.as_str() {
-            "RUNNING" => Color::Green,
-            "PAUSED" => Color::Yellow,
-            "STOPPED" => Color::DarkGray,
-            _ => Color::LightRed,
+            "RUNNING" => app.theme.accent_green,
+            "PAUSED" => app.theme.accent_yellow,
+            "STOPPED" => app.theme.fg_muted,
+            _ => app.theme.accent_red,
         };
 
         let link_summary = if vm.nic_links.is_empty() {
@@ -145,9 +169,9 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
         };
 
         let link_color = if vm.nic_links.values().any(|&up| up) {
-            Color::Green
+            app.theme.accent_green
         } else {
-            Color::Red
+            app.theme.accent_red
         };
 
         let spice_str = vm
@@ -158,16 +182,16 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
             .map(|s| s.port.to_string())
             .unwrap_or_else(|| "-".to_string());
 
+        let name_fg = if is_selected {
+            app.theme.selection_fg
+        } else {
+            app.theme.fg_primary
+        };
+
         let cells = vec![
             Span::styled(
                 format!("{}{}", prefix, vm.config.name),
-                if is_selected {
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::White)
-                },
+                Style::default().fg(name_fg).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 vm.status.clone(),
@@ -175,16 +199,16 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
                     .fg(status_color)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(vm.config.arch.clone()),
-            Span::raw(vm.config.vcpu.to_string()),
-            Span::raw(vm.config.memory_mib.to_string()),
+            Span::styled(vm.config.arch.clone(), Style::default().fg(app.theme.fg_primary)),
+            Span::styled(vm.config.vcpu.to_string(), Style::default().fg(app.theme.fg_primary)),
+            Span::styled(vm.config.memory_mib.to_string(), Style::default().fg(app.theme.fg_primary)),
             Span::styled(link_summary, Style::default().fg(link_color)),
-            Span::raw(spice_str),
+            Span::styled(spice_str, Style::default().fg(app.theme.fg_primary)),
         ];
 
         let mut row = Row::new(cells).height(1);
         if is_selected {
-            row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
+            row = row.style(Style::default().bg(app.theme.selection_bg));
         }
         row
     });
@@ -203,7 +227,7 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .title(" Virtual Machines (Fleet) ")
-            .style(Style::default().fg(Color::Cyan)),
+            .style(Style::default().fg(app.theme.border_normal)),
     );
 
     frame.render_widget(table, area);
@@ -220,35 +244,58 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
     let details_block = Block::default()
         .borders(Borders::ALL)
         .title(" Selected VM Configuration ")
-        .style(Style::default().fg(Color::Cyan));
+        .style(Style::default().fg(app.theme.border_normal));
 
     let details_text = if let Some(vm) = app.vms.get(app.selected_index) {
         let mut lines = Vec::new();
 
         let status_color = if vm.status == "RUNNING" {
-            Color::Green
+            app.theme.accent_green
         } else if vm.status == "PAUSED" {
-            Color::Yellow
+            app.theme.accent_yellow
         } else if vm.status.starts_with("FAILED") {
-            Color::LightRed
+            app.theme.accent_red
         } else {
-            Color::DarkGray
+            app.theme.fg_muted
         };
 
         lines.push(Line::from(vec![
-            Span::styled("Name: ", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw(&vm.config.name),
-            Span::raw("  │  "),
-            Span::styled("Status: ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "Name: ",
+                Style::default()
+                    .fg(app.theme.accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                &vm.config.name,
+                Style::default()
+                    .fg(app.theme.fg_primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  │  ", Style::default().fg(app.theme.fg_muted)),
+            Span::styled(
+                "Status: ",
+                Style::default()
+                    .fg(app.theme.accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(
                 &vm.status,
                 Style::default()
                     .fg(status_color)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("  │  "),
-            Span::styled("Firmware: ", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw(format!("{:?}", vm.config.firmware)),
+            Span::styled("  │  ", Style::default().fg(app.theme.fg_muted)),
+            Span::styled(
+                "Firmware: ",
+                Style::default()
+                    .fg(app.theme.accent_cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{:?}", vm.config.firmware),
+                Style::default().fg(app.theme.fg_primary),
+            ),
         ]));
 
         let boot = vm
@@ -259,9 +306,11 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
         lines.push(Line::from(vec![
             Span::styled(
                 "Boot Order: ",
-                Style::default().add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(app.theme.accent_cyan)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(boot),
+            Span::styled(boot, Style::default().fg(app.theme.fg_primary)),
         ]));
 
         // Port forwards
@@ -276,23 +325,31 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             lines.push(Line::from(vec![
                 Span::styled(
                     "Port Forwards: ",
-                    Style::default().add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(pf_str),
+                Span::styled(pf_str, Style::default().fg(app.theme.fg_primary)),
             ]));
         }
 
         // Networks
         lines.push(Line::from(Span::styled(
             format!("Networks ({}):", vm.config.networks.len()),
-            Style::default().add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(app.theme.accent_yellow)
+                .add_modifier(Modifier::BOLD),
         )));
 
         for (idx, net) in vm.config.networks.iter().enumerate() {
             let nic_id = format!("nic{}", idx);
             let is_up = *vm.nic_links.get(&nic_id).unwrap_or(&true);
             let state_str = if is_up { "UP" } else { "DOWN" };
-            let state_color = if is_up { Color::Green } else { Color::Red };
+            let state_color = if is_up {
+                app.theme.accent_green
+            } else {
+                app.theme.accent_red
+            };
 
             let type_str = match net.network_type {
                 crate::config::NetworkType::User => format!("User NAT (10.0.{}.0/24)", 2 + idx),
@@ -305,7 +362,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             let net_line = Line::from(vec![
                 Span::styled(
                     format!("  [{}] {} ({}) - ", idx, nic_id, net.model),
-                    Style::default().fg(Color::Gray),
+                    Style::default().fg(app.theme.fg_primary),
                 ),
                 Span::styled(
                     state_str,
@@ -315,7 +372,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
                 ),
                 Span::styled(
                     format!(" - {}", type_str),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(app.theme.fg_secondary),
                 ),
             ]);
             lines.push(net_line);
@@ -324,7 +381,9 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
         // Drives
         lines.push(Line::from(Span::styled(
             format!("Drives ({}):", vm.config.drives.len()),
-            Style::default().add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(app.theme.accent_yellow)
+                .add_modifier(Modifier::BOLD),
         )));
 
         for (idx, drive) in vm.config.drives.iter().enumerate() {
@@ -345,22 +404,23 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             } else {
                 "".to_string()
             };
-            let drive_line = format!(
-                "  [{}] {:?} {:?}{} - {}{}{}{}{}",
-                idx,
-                drive.bus,
-                drive.media,
-                size_str,
-                drive.path.display(),
-                mpath_str,
-                sector_str,
-                overlay_str,
-                ro_str
-            );
-            lines.push(Line::from(Span::styled(
-                drive_line,
-                Style::default().fg(Color::Gray),
-            )));
+            let flags = format!("{}{}{}{}", mpath_str, sector_str, overlay_str, ro_str);
+
+            let drive_line = Line::from(vec![
+                Span::styled(
+                    format!(
+                        "  [{}] {:?} {:?}{} - ",
+                        idx, drive.bus, drive.media, size_str
+                    ),
+                    Style::default().fg(app.theme.fg_primary),
+                ),
+                Span::styled(
+                    drive.path.display().to_string(),
+                    Style::default().fg(app.theme.fg_secondary),
+                ),
+                Span::styled(flags, Style::default().fg(app.theme.accent_yellow)),
+            ]);
+            lines.push(drive_line);
         }
 
         lines
@@ -390,37 +450,46 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             glines.push(Line::from(vec![
                 Span::styled(
                     "◆ Network Throttling (Host TAP):",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]));
             glines.push(Line::from(vec![
-                Span::raw("  Host setup: "),
+                Span::styled("  Host setup: ", Style::default().fg(app.theme.fg_secondary).add_modifier(Modifier::BOLD)),
                 Span::styled(
                     format!(
                         "sudo ip tuntap add dev {} mode tap user $USER && sudo ip link set dev {} up",
                         ifname, ifname
                     ),
-                    Style::default().fg(Color::White),
+                    Style::default()
+                        .fg(app.theme.fg_primary)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]));
             glines.push(Line::from(vec![
-                Span::raw("  Throttle:   "),
+                Span::styled("  Throttle:   ", Style::default().fg(app.theme.fg_secondary).add_modifier(Modifier::BOLD)),
                 Span::styled(
                     format!(
                         "sudo tc qdisc add dev {} root tbf rate 1mbit burst 32kbit latency 400ms",
                         ifname
                     ),
-                    Style::default().fg(Color::Yellow),
+                    Style::default()
+                        .fg(app.theme.accent_yellow)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]));
         } else {
             glines.push(Line::from(vec![
                 Span::styled(
                     "◆ Network Throttling:",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(
+                Span::styled(
                     " Configure a TAP interface (F3 Network Manager) to throttle via host 'tc'.",
+                    Style::default().fg(app.theme.fg_secondary),
                 ),
             ]));
         }
@@ -430,24 +499,30 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
         glines.push(Line::from(vec![
             Span::styled(
                 "◆ Enterprise Proxy Testing:",
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(app.theme.accent_green)
+                    .add_modifier(Modifier::BOLD),
             ),
         ]));
         glines.push(Line::from(vec![
-            Span::raw("  1. Host proxy:   "),
+            Span::styled("  1. Host proxy:   ", Style::default().fg(app.theme.fg_secondary).add_modifier(Modifier::BOLD)),
             Span::styled(
                 "podman run -d --net=host vimagick/tinyproxy",
-                Style::default().fg(Color::White),
+                Style::default()
+                    .fg(app.theme.fg_primary)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" (or: zypper in tinyproxy)"),
+            Span::styled(" (or: zypper in tinyproxy)", Style::default().fg(app.theme.fg_muted)),
         ]));
         glines.push(Line::from(vec![
-            Span::raw("  2. In installer: "),
+            Span::styled("  2. In installer: ", Style::default().fg(app.theme.fg_secondary).add_modifier(Modifier::BOLD)),
             Span::styled(
                 "proxy=http://10.0.2.2:8888",
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(app.theme.accent_yellow)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" (points to host port 8888 via Slirp)."),
+            Span::styled(" (points to host port 8888 via Slirp).", Style::default().fg(app.theme.fg_muted)),
         ]));
 
         // 3. USB Boot / Target Disk Ambiguity
@@ -461,18 +536,20 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             Span::styled(
                 "◆ Bare-Metal USB Media:",
                 Style::default()
-                    .fg(Color::Magenta)
+                    .fg(app.theme.accent_magenta)
                     .add_modifier(Modifier::BOLD),
             ),
         ]));
         if has_usb {
-            glines.push(Line::from(
+            glines.push(Line::from(Span::styled(
                 "  Installer media on USB bus (/dev/sda). Internal disks on SATA/NVMe/SCSI.",
-            ));
+                Style::default().fg(app.theme.fg_secondary),
+            )));
         } else {
-            glines.push(Line::from(
+            glines.push(Line::from(Span::styled(
                 "  Tip: Attach installer ISO with Bus=Usb in F2 to test physical USB drive ordering.",
-            ));
+                Style::default().fg(app.theme.fg_secondary),
+            )));
         }
 
         // 4. Server Hardware Inspection & Testing (From Host)
@@ -481,7 +558,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             Span::styled(
                 "◆ Server Hardware Inspection (From Host):",
                 Style::default()
-                    .fg(Color::LightBlue)
+                    .fg(app.theme.border_normal)
                     .add_modifier(Modifier::BOLD),
             ),
         ]));
@@ -490,17 +567,21 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             glines.push(Line::from(vec![
                 Span::styled(
                     "  TPM 2.0:   ",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     format!("TCTI=\"swtpm:path={}\" tpm2_pcrread", tpm_sock.display()),
-                    Style::default().fg(Color::White),
+                    Style::default()
+                        .fg(app.theme.fg_primary)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]));
             glines.push(Line::from(vec![
                 Span::styled(
                     "             (verify PCR measurements from host without touching guest)",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(app.theme.fg_muted),
                 ),
             ]));
         }
@@ -508,18 +589,22 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             glines.push(Line::from(vec![
                 Span::styled(
                     "  Watchdog:  ",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     "In guest: echo 1 > /dev/watchdog",
-                    Style::default().fg(Color::White),
+                    Style::default()
+                        .fg(app.theme.fg_primary)
+                        .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(" (arms timer; triggers hardware reset in 60s)"),
+                Span::styled(" (arms timer; triggers hardware reset in 60s)", Style::default().fg(app.theme.fg_secondary)),
             ]));
             glines.push(Line::from(vec![
                 Span::styled(
                     "             (Hardware reset cuts CPU instantly; QEMU reset event is logged on host in journalctl)",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(app.theme.fg_muted),
                 ),
             ]));
         }
@@ -527,18 +612,22 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             glines.push(Line::from(vec![
                 Span::styled(
                     "  IPMI BMC:  ",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     "In guest: ipmitool -I open mc info",
-                    Style::default().fg(Color::White),
+                    Style::default()
+                        .fg(app.theme.fg_primary)
+                        .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(" (uses /dev/ipmi0 KCS chip)"),
+                Span::styled(" (uses /dev/ipmi0 KCS chip)", Style::default().fg(app.theme.fg_secondary)),
             ]));
             glines.push(Line::from(vec![
                 Span::styled(
                     "             (Note: QEMU emulates in-band KCS; for host RMCP+ LAN UDP, run: 'vbmc add <vm> --port 6230')",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(app.theme.fg_muted),
                 ),
             ]));
         }
@@ -546,9 +635,14 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             glines.push(Line::from(vec![
                 Span::styled(
                     "  Firmware:  ",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(app.theme.accent_cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw("UEFI Secure Boot active with SMM and pre-enrolled Microsoft/openSUSE keys."),
+                Span::styled(
+                    "UEFI Secure Boot active with SMM and pre-enrolled Microsoft/openSUSE keys.",
+                    Style::default().fg(app.theme.fg_secondary),
+                ),
             ]));
         }
 
@@ -570,7 +664,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
     let guidance_block = Block::default()
         .borders(Borders::ALL)
         .title(guidance_title)
-        .style(Style::default().fg(Color::Yellow));
+        .style(Style::default().fg(app.theme.border_focused));
 
     let guidance_p = Paragraph::new(guidance_lines)
         .block(guidance_block)
@@ -656,7 +750,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
             "Storage Manager: [Tab] Navigate | [a] Add New | [Enter/e] Edit | [d] Delete | [Esc] Save & Return.".to_string()
         }
         ActiveView::NetworkManager => {
-            "Network Manager: [Tab] Navigate controls | [Enter on Model/Type] Cycle | [d] Delete | [Enter on Add] Add NIC | [Esc] Done.".to_string()
+            "Network Manager: [Tab] Navigate | [a] Add New | [Enter/e] Edit | [d] Delete | [Esc] Save & Return.".to_string()
         }
         ActiveView::NicTogglePopup => {
             "NIC Link Toggle: Select network interface to toggle UP/DOWN. [Enter] Toggle | [Esc] Cancel.".to_string()
@@ -674,7 +768,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
 
     let status_p = Paragraph::new(Span::styled(
         format!(" Status: {}", msg),
-        Style::default().fg(Color::Yellow),
+        Style::default().fg(app.theme.status_bar_fg),
     ));
     frame.render_widget(status_p, area);
 }
@@ -682,7 +776,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     let help_text: String = match app.active_view {
         ActiveView::FleetDashboard => {
-            "[c] Create  [e] Edit  [s] Start  [d] Shutdown  [k] Kill  [p] Pause  [n] Net Link  [g] SPICE  [o] QEMU Cmd  [v] Serial  [i] Interactive  [r] Reload  [q] Quit".to_string()
+            "[c] Create  [e] Edit  [t] Theme  [s] Start  [d] Shutdown  [k] Kill  [p] Pause  [n] Net Link  [g] SPICE  [o] QEMU Cmd  [v] Serial  [i] Interactive  [r] Reload  [q] Quit".to_string()
         }
         ActiveView::CommandInspect => {
             "[Esc / o / Enter] Close Command Inspection Window".to_string()
@@ -704,13 +798,13 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
             "[↑/↓] Navigate  [Enter] Open/Select  [Ctrl-N / F3] New Disk Here  [Type to Filter]  [Esc] Clear/Exit".to_string()
         }
         ActiveView::PortForwarding => {
-            "[1] SSH Preset  [2] HTTP Preset  [3] HTTPS Preset  [Tab] Navigate  [d] Delete  [Enter] Add/Done  [Esc] Done".to_string()
+            "[Tab] Next  [Shift-Tab] Prev  [a] Add New  [e] Edit  [1/2/3] Quick Presets  [d] Delete  [Esc] Save & Return".to_string()
         }
         ActiveView::StorageManager => {
             "[Tab] Next  [Shift-Tab] Prev  [a] Add New  [e] Edit  [F2] Browse  [d] Delete  [Enter] Action  [Esc] Save & Return".to_string()
         }
         ActiveView::NetworkManager => {
-            "[Tab] Next  [Shift-Tab] Prev  [Space/Enter] Cycle Model/Type  [d] Delete  [Esc] Save & Return".to_string()
+            "[Tab] Next  [Shift-Tab] Prev  [a] Add New  [e] Edit  [Space/Enter] Cycle Model/Type  [d] Delete  [Esc] Save & Return".to_string()
         }
         ActiveView::NicTogglePopup => {
             "[↑/↓] Select NIC  [Enter/Space] Toggle Link  [Esc] Cancel".to_string()
@@ -719,7 +813,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
 
     let p = Paragraph::new(Span::styled(
         help_text,
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(app.theme.help_footer_fg),
     ))
     .alignment(Alignment::Center);
 
@@ -738,7 +832,7 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
-        .style(Style::default().fg(Color::Cyan));
+        .style(Style::default().fg(app.theme.border_normal));
 
     let other_machines: Vec<crate::config::MachineConfig> =
         app.vms.iter().map(|v| v.config.clone()).collect();
@@ -756,7 +850,7 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
     };
     lines.push(Line::from(Span::styled(
         desc,
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(app.theme.fg_muted),
     )));
     lines.push(Line::from(""));
 
@@ -766,29 +860,29 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
             let prefix = if is_focused { "▶ " } else { "  " };
             let style = if is_focused {
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(app.theme.accent_yellow)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(app.theme.fg_primary)
             };
             let label_style = if is_focused {
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(app.theme.border_normal)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Gray)
+                Style::default().fg(app.theme.fg_secondary)
             };
             let help_span = if let Some(warn) = warning {
                 Span::styled(
                     format!("  {}", warn),
                     Style::default()
-                        .fg(Color::LightRed)
+                        .fg(app.theme.accent_red)
                         .add_modifier(Modifier::BOLD),
                 )
             } else if !help.is_empty() {
                 Span::styled(
                     format!("  ({})", help),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(app.theme.fg_muted),
                 )
             } else {
                 Span::raw("")
@@ -1175,9 +1269,9 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
                 modal.rules.len()
             ))
             .style(if is_rules_focused {
-                Style::default().fg(Color::Yellow)
+                Style::default().fg(app.theme.border_focused)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(app.theme.border_normal)
             });
 
         let mut all_rows: Vec<Row> = modal
@@ -1189,23 +1283,23 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
                 let prefix = if is_sel { "▶ " } else { "  " };
                 let cells = vec![
                     Span::raw(format!("{}{}", prefix, i + 1)),
-                    Span::styled(r.proto.to_uppercase(), Style::default().fg(Color::Cyan)),
+                    Span::styled(r.proto.to_uppercase(), Style::default().fg(app.theme.accent_cyan)),
                     Span::styled(
                         r.host.to_string(),
                         Style::default()
-                            .fg(Color::White)
+                            .fg(app.theme.fg_primary)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         r.guest.to_string(),
                         Style::default()
-                            .fg(Color::Green)
+                            .fg(app.theme.accent_green)
                             .add_modifier(Modifier::BOLD),
                     ),
                 ];
                 let mut row = Row::new(cells).height(1);
                 if is_sel {
-                    row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
+                    row = row.style(Style::default().bg(app.theme.selection_bg));
                 }
                 row
             })
@@ -1217,28 +1311,28 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
         let add_cells = vec![
             Span::styled(
                 format!("{}+", add_prefix),
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default().fg(app.theme.accent_green).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 "[ + Add New Rule... ]",
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default().fg(app.theme.accent_green).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 "(Type custom ports below or press 'a')",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(app.theme.fg_muted),
             ),
             Span::raw(""),
         ];
         let mut add_row = Row::new(add_cells).height(1);
         if is_add_sel {
-            add_row = add_row.style(Style::default().bg(Color::Rgb(20, 50, 30)));
+            add_row = add_row.style(Style::default().bg(app.theme.add_row_bg));
         }
         all_rows.push(add_row);
 
         let header = Row::new(vec!["#", "Protocol", "Host Port", "Guest Port"])
             .style(
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(app.theme.table_header_fg)
                     .add_modifier(Modifier::BOLD),
             )
             .height(1);
@@ -1386,9 +1480,9 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
                 sm.drives.len()
             ))
             .style(if is_drives_focused {
-                Style::default().fg(Color::Yellow)
+                Style::default().fg(app.theme.border_focused)
             } else {
-                Style::default().fg(Color::Cyan)
+                Style::default().fg(app.theme.border_normal)
             });
 
         let mut all_rows: Vec<Row> = sm
@@ -1433,32 +1527,32 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
 
                 let cells = vec![
                     Span::raw(format!("{}{}", prefix, i + 1)),
-                    Span::styled(format!("{:?}", d.media), Style::default().fg(Color::Cyan)),
-                    Span::styled(format!("{:?}", d.bus), Style::default().fg(Color::Yellow)),
-                    Span::styled(size_str, Style::default().fg(Color::White)),
+                    Span::styled(format!("{:?}", d.media), Style::default().fg(app.theme.accent_cyan)),
+                    Span::styled(format!("{:?}", d.bus), Style::default().fg(app.theme.accent_yellow)),
+                    Span::styled(size_str, Style::default().fg(app.theme.fg_primary)),
                     Span::styled(
                         sector_str,
                         Style::default().fg(if d.sector_size == 4096 {
-                            Color::Magenta
+                            app.theme.accent_magenta
                         } else {
-                            Color::DarkGray
+                            app.theme.fg_muted
                         }),
                     ),
                     Span::styled(
                         paths_str,
                         Style::default().fg(if paths_val > 1 {
-                            Color::Green
+                            app.theme.accent_green
                         } else {
-                            Color::DarkGray
+                            app.theme.fg_muted
                         }),
                     ),
-                    Span::raw(d.path.display().to_string()),
-                    Span::styled(flags, Style::default().fg(Color::DarkGray)),
+                    Span::styled(d.path.display().to_string(), Style::default().fg(app.theme.fg_primary)),
+                    Span::styled(flags, Style::default().fg(app.theme.fg_muted)),
                 ];
 
                 let mut row = Row::new(cells).height(1);
                 if is_sel {
-                    row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
+                    row = row.style(Style::default().bg(app.theme.selection_bg));
                 }
                 row
             })
@@ -1470,11 +1564,11 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
         let add_cells = vec![
             Span::styled(
                 format!("{}+", add_prefix),
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default().fg(app.theme.accent_green).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 "[ + Add New Storage Device... ]",
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default().fg(app.theme.accent_green).add_modifier(Modifier::BOLD),
             ),
             Span::raw(""),
             Span::raw(""),
@@ -1482,13 +1576,13 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
             Span::raw(""),
             Span::styled(
                 "(Select or press 'a' to add new)",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(app.theme.fg_muted),
             ),
             Span::raw(""),
         ];
         let mut add_row = Row::new(add_cells).height(1);
         if is_add_sel {
-            add_row = add_row.style(Style::default().bg(Color::Rgb(20, 50, 30)));
+            add_row = add_row.style(Style::default().bg(app.theme.add_row_bg));
         }
         all_rows.push(add_row);
 
@@ -1504,7 +1598,7 @@ fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
         ])
         .style(
             Style::default()
-                .fg(Color::Yellow)
+                .fg(app.theme.table_header_fg)
                 .add_modifier(Modifier::BOLD),
         )
         .height(1);
@@ -1707,9 +1801,9 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
                 nm.networks.len()
             ))
             .style(if is_nics_focused {
-                Style::default().fg(Color::Yellow)
+                Style::default().fg(app.theme.border_focused)
             } else {
-                Style::default().fg(Color::Cyan)
+                Style::default().fg(app.theme.border_normal)
             });
 
         let mut all_rows: Vec<Row> = nm
@@ -1736,14 +1830,14 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
 
                 let cells = vec![
                     Span::raw(format!("{}nic{}", prefix, i)),
-                    Span::styled(n.model.clone(), Style::default().fg(Color::Cyan)),
-                    Span::styled(type_str, Style::default().fg(Color::Yellow)),
-                    Span::styled(mac_str, Style::default().fg(Color::White)),
+                    Span::styled(n.model.clone(), Style::default().fg(app.theme.accent_cyan)),
+                    Span::styled(type_str, Style::default().fg(app.theme.accent_yellow)),
+                    Span::styled(mac_str, Style::default().fg(app.theme.fg_primary)),
                 ];
 
                 let mut row = Row::new(cells).height(1);
                 if is_sel {
-                    row = row.style(Style::default().bg(Color::Rgb(30, 40, 60)));
+                    row = row.style(Style::default().bg(app.theme.selection_bg));
                 }
                 row
             })
@@ -1755,21 +1849,21 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
         let add_cells = vec![
             Span::styled(
                 format!("{}+", add_prefix),
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default().fg(app.theme.accent_green).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 "[ + Add New Network Interface... ]",
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default().fg(app.theme.accent_green).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 "(Select or press 'a' to add new)",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(app.theme.fg_muted),
             ),
             Span::raw(""),
         ];
         let mut add_row = Row::new(add_cells).height(1);
         if is_add_sel {
-            add_row = add_row.style(Style::default().bg(Color::Rgb(20, 50, 30)));
+            add_row = add_row.style(Style::default().bg(app.theme.add_row_bg));
         }
         all_rows.push(add_row);
 
@@ -1781,7 +1875,7 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
         ])
         .style(
             Style::default()
-                .fg(Color::Yellow)
+                .fg(app.theme.table_header_fg)
                 .add_modifier(Modifier::BOLD),
         )
         .height(1);

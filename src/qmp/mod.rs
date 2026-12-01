@@ -1,4 +1,4 @@
 pub mod client;
+pub mod controller;
 pub mod protocol;
 
-pub use client::QmpClient;

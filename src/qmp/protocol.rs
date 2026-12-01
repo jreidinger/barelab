@@ -43,10 +43,6 @@ impl QmpCommand {
         Self::new("system_powerdown")
     }
 
-    pub fn quit() -> Self {
-        Self::new("quit")
-    }
-
     pub fn set_link(device_name: &str, up: bool) -> Self {
         Self::with_arguments(
             "set_link",
@@ -56,6 +52,13 @@ impl QmpCommand {
             }),
         )
     }
+}
+
+/// An asynchronous QMP event (e.g. STOP, RESUME, SHUTDOWN).
+#[derive(Debug, Clone)]
+pub struct QmpEvent {
+    pub name: String,
+    pub data: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

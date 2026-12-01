@@ -1,7 +1,7 @@
 use crate::config::MachineConfig;
 use crate::paths::AppPaths;
 use crate::qemu::QemuRunner;
-use crate::qmp::QmpClient;
+use crate::qmp::controller::{CmdOutcome, QmpState, VmCmd, VmController};
 use crate::serial::SerialConsole;
 use crate::tui::create_vm::CreateVmForm;
 use crate::tui::file_browser::{BrowserTarget, FileBrowser};
@@ -11,8 +11,7 @@ use crate::tui::storage_manager::StorageManagerModal;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
-use tokio::time::sleep;
+use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ActiveView {
@@ -31,7 +30,7 @@ pub enum ActiveView {
 pub struct VmState {
     pub config: MachineConfig,
     pub runner: QemuRunner,
-    pub qmp: Option<QmpClient>,
+    pub controller: Option<VmController>,
     pub serial: SerialConsole,
     pub status: String,
     pub nic_links: HashMap<String, bool>,
@@ -48,63 +47,48 @@ impl VmState {
         Self {
             config,
             runner,
-            qmp: None,
+            controller: None,
             serial: SerialConsole::new(),
             status: "STOPPED".to_string(),
             nic_links,
         }
     }
 
-    pub async fn refresh_status(&mut self) {
+    /// Synchronous and non-blocking: reads cached state only. All QMP I/O happens in
+    /// the per-VM `VmController` task.
+    pub fn refresh_status(&mut self, outcomes: &mpsc::UnboundedSender<CmdOutcome>) {
         if !self.runner.is_running() {
+            self.controller = None; // drop aborts the task
             let last_err = self.runner.last_error.lock().unwrap().clone();
-            if let Some(err) = last_err {
-                self.status = format!("FAILED ({})", err);
-            } else {
-                self.status = "STOPPED".to_string();
-            }
-            self.qmp = None;
+            self.status = match last_err {
+                Some(err) => format!("FAILED ({})", err),
+                None => "STOPPED".to_string(),
+            };
             return;
         }
 
-        if let Some(qmp) = &mut self.qmp {
-            match qmp.query_status().await {
-                Ok(status) => {
-                    self.status = status.status.to_uppercase();
-                }
-                Err(_) => {
-                    self.status = "RUNNING (No QMP)".to_string();
-                }
-            }
-        } else {
-            // Try connecting to QMP if not already connected
-            match QmpClient::connect(&self.runner.qmp_socket).await {
-                Ok(mut client) => {
-                    if let Ok(st) = client.query_status().await {
-                        self.status = st.status.to_uppercase();
-                    } else {
-                        self.status = "RUNNING".to_string();
-                    }
-                    self.qmp = Some(client);
+        let controller = self.controller.get_or_insert_with(|| {
+            VmController::spawn(
+                self.config.name.clone(),
+                self.runner.qmp_socket.clone(),
+                outcomes.clone(),
+            )
+        });
+        self.status = match controller.state() {
+            QmpState::Connecting => "STARTING".to_string(),
+            QmpState::Connected(run) => run.label(),
+            QmpState::Lost => "RUNNING (No QMP)".to_string(),
+        };
 
-                    // Re-attach to serial console if socket exists
-                    if self.runner.serial_socket.exists() {
-                        let serial = self.serial.clone();
-                        let serial_sock = self.runner.serial_socket.clone();
-                        tokio::spawn(async move {
-                            let _ = serial.connect(&serial_sock).await;
-                        });
-                    }
-                }
-                Err(_) => {
-                    self.status = "STARTING".to_string();
-                }
-            }
+        // (Re)attach the serial console whenever it isn't running; no-op if active.
+        if !self.serial.is_active() && self.runner.serial_socket.exists() {
+            self.serial.spawn_connect(self.runner.serial_socket.clone());
         }
     }
 }
 
 pub struct App {
+    pub host_info: crate::host_info::HostInfoRx,
     pub paths: AppPaths,
     pub vms: Vec<VmState>,
     pub selected_index: usize,
@@ -120,10 +104,12 @@ pub struct App {
     pub cmd_inspect_scroll: u16,
     pub theme: crate::tui::theme::Theme,
     pub should_quit: bool,
+    outcome_tx: mpsc::UnboundedSender<CmdOutcome>,
+    outcome_rx: mpsc::UnboundedReceiver<CmdOutcome>,
 }
 
 impl App {
-    pub fn new(paths: AppPaths) -> Result<Self> {
+    pub fn new(paths: AppPaths, host_info: crate::host_info::HostInfoRx) -> Result<Self> {
         let configs = MachineConfig::load_all_from_dir(&paths.config_dir)?;
         let mut vms = Vec::new();
         for config in configs {
@@ -144,7 +130,9 @@ impl App {
             &vms.iter().map(|v| v.config.clone()).collect::<Vec<_>>(),
         );
 
+        let (outcome_tx, outcome_rx) = mpsc::unbounded_channel();
         Ok(Self {
+            host_info,
             paths,
             vms,
             selected_index: 0,
@@ -160,6 +148,8 @@ impl App {
             cmd_inspect_scroll: 0,
             theme: crate::tui::theme::Theme::auto_detect(),
             should_quit: false,
+            outcome_tx,
+            outcome_rx,
         })
     }
 
@@ -215,7 +205,10 @@ impl App {
     }
 
     pub fn open_network_manager(&mut self) {
-        self.network_modal = Some(NetworkManagerModal::new(self.create_form.networks.clone()));
+        self.network_modal = Some(NetworkManagerModal::new(
+            self.create_form.networks.clone(),
+            self.host_info.borrow().taps.clone(),
+        ));
         self.active_view = ActiveView::NetworkManager;
     }
 
@@ -365,13 +358,7 @@ impl App {
             match vm.runner.start().await {
                 Ok(_) => {
                     self.status_message = Some(format!("Starting VM '{}'...", name));
-                    // Connect serial in background after brief pause
-                    let serial = vm.serial.clone();
-                    let serial_sock = vm.runner.serial_socket.clone();
-                    tokio::spawn(async move {
-                        sleep(Duration::from_millis(300)).await;
-                        let _ = serial.connect(&serial_sock).await;
-                    });
+                    // QMP and serial attach happens in the next tick.
                 }
                 Err(e) => {
                     tracing::error!(vm = %name, error = %e, "Failed to start VM");
@@ -381,27 +368,8 @@ impl App {
         }
     }
 
-    pub async fn stop_selected(&mut self) {
-        let idx = self.selected_index;
-        if let Some(vm) = self.vms.get_mut(idx) {
-            let name = vm.config.name.clone();
-            tracing::info!(vm = %name, "User requested graceful ACPI shutdown");
-            if let Some(qmp) = &mut vm.qmp {
-                match qmp.system_powerdown().await {
-                    Ok(_) => {
-                        self.status_message =
-                            Some(format!("Sent ACPI shutdown signal to '{}'.", name));
-                    }
-                    Err(e) => {
-                        tracing::error!(vm = %name, error = %e, "ACPI shutdown failed");
-                        self.status_message =
-                            Some(format!("Failed to ACPI shutdown '{}': {}", name, e));
-                    }
-                }
-            } else {
-                self.status_message = Some(format!("VM '{}' has no active QMP connection.", name));
-            }
-        }
+    pub fn stop_selected(&mut self) {
+        self.send_selected(VmCmd::Powerdown, "ACPI shutdown");
     }
 
     pub async fn force_kill_selected(&mut self) {
@@ -409,65 +377,52 @@ impl App {
         if let Some(vm) = self.vms.get_mut(idx) {
             let name = vm.config.name.clone();
             tracing::warn!(vm = %name, "User requested force kill");
-            if let Some(qmp) = &mut vm.qmp {
-                let _ = qmp.quit().await;
-            }
-            let _ = vm.runner.force_kill().await;
-            vm.qmp = None;
+            vm.controller = None;
+            vm.runner.force_kill().await;
             vm.status = "STOPPED".to_string();
             self.status_message = Some(format!("Killed VM '{}'.", name));
         }
     }
 
-    pub async fn pause_resume_selected(&mut self) {
-        let idx = self.selected_index;
-        if let Some(vm) = self.vms.get_mut(idx) {
-            let name = vm.config.name.clone();
-            if let Some(qmp) = &mut vm.qmp {
-                if vm.status == "PAUSED" {
-                    tracing::info!(vm = %name, "Resuming paused VM");
-                    match qmp.cont().await {
-                        Ok(_) => {
-                            vm.status = "RUNNING".to_string();
-                            self.status_message = Some(format!("Resumed VM '{}'.", name));
-                        }
-                        Err(e) => {
-                            tracing::error!(vm = %name, error = %e, "Resume failed");
-                            self.status_message =
-                                Some(format!("Failed to resume '{}': {}", name, e));
-                        }
-                    }
-                } else {
-                    tracing::info!(vm = %name, "Pausing VM");
-                    match qmp.stop().await {
-                        Ok(_) => {
-                            vm.status = "PAUSED".to_string();
-                            self.status_message = Some(format!("Paused VM '{}'.", name));
-                        }
-                        Err(e) => {
-                            tracing::error!(vm = %name, error = %e, "Pause failed");
-                            self.status_message =
-                                Some(format!("Failed to pause '{}': {}", name, e));
-                        }
-                    }
-                }
-            }
+    pub fn pause_resume_selected(&mut self) {
+        let Some(vm) = self.vms.get(self.selected_index) else {
+            return;
+        };
+        if vm.status == "PAUSED" {
+            self.send_selected(VmCmd::Cont, "resume");
+        } else {
+            self.send_selected(VmCmd::Stop, "pause");
         }
     }
 
-    pub async fn toggle_network_link_selected(&mut self) {
+    /// Queue a command for the selected VM; the outcome is reported by `tick()`.
+    fn send_selected(&mut self, cmd: VmCmd, what: &str) {
+        let Some(vm) = self.vms.get(self.selected_index) else {
+            return;
+        };
+        let name = vm.config.name.clone();
+        tracing::info!(vm = %name, ?cmd, "User requested {}", what);
+        let queued = vm.controller.as_ref().is_some_and(|c| c.send(cmd));
+        if !queued {
+            self.status_message = Some(format!(
+                "VM '{}' has no active QMP connection; cannot {}.",
+                name, what
+            ));
+        }
+    }
+
+    pub fn toggle_network_link_selected(&mut self) {
         let idx = self.selected_index;
-        if let Some(vm) = self.vms.get_mut(idx) {
+        if let Some(vm) = self.vms.get(idx) {
             let name = vm.config.name.clone();
-            if vm.qmp.is_none() {
+            if !vm.controller.as_ref().is_some_and(|c| c.is_connected()) {
                 self.status_message =
                     Some(format!("VM '{}' is not running or QMP unavailable.", name));
                 return;
             }
 
-            let nic_count = vm.config.networks.len();
-            if nic_count <= 1 {
-                self.toggle_specific_nic(0).await;
+            if vm.config.networks.len() <= 1 {
+                self.toggle_specific_nic(0);
             } else {
                 // Open popup to choose which NIC to toggle
                 self.nic_popup_selected = 0;
@@ -476,46 +431,13 @@ impl App {
         }
     }
 
-    pub async fn toggle_specific_nic(&mut self, nic_idx: usize) {
-        let idx = self.selected_index;
-        if let Some(vm) = self.vms.get_mut(idx) {
-            let name = vm.config.name.clone();
-            let nic_id = format!("nic{}", nic_idx);
-            let current_state = *vm.nic_links.get(&nic_id).unwrap_or(&true);
-            let target_state = !current_state;
-
-            // Warn if taking down primary user-mode NIC while port forwards are configured
-            let mut warning_prefix = String::new();
-            if !target_state && nic_idx == 0 && !vm.config.port_forwards.is_empty() {
-                warning_prefix =
-                    " [⚠ Taking down primary NIC disconnects active port forwards!]".to_string();
-            }
-
-            tracing::info!(
-                vm = %name,
-                nic = %nic_id,
-                link_up = target_state,
-                "Toggling specific NIC link state"
-            );
-
-            if let Some(qmp) = &mut vm.qmp {
-                match qmp.set_link(&nic_id, target_state).await {
-                    Ok(_) => {
-                        vm.nic_links.insert(nic_id.clone(), target_state);
-                        let state_str = if target_state { "UP" } else { "DOWN" };
-                        self.status_message = Some(format!(
-                            "Link for '{} ({})' set to {}.{}",
-                            name, nic_id, state_str, warning_prefix
-                        ));
-                    }
-                    Err(e) => {
-                        tracing::error!(vm = %name, nic = %nic_id, error = %e, "Failed to toggle link");
-                        self.status_message =
-                            Some(format!("Failed to toggle {} on '{}': {}", nic_id, name, e));
-                    }
-                }
-            }
-        }
+    pub fn toggle_specific_nic(&mut self, nic_idx: usize) {
+        let Some(vm) = self.vms.get(self.selected_index) else {
+            return;
+        };
+        let nic_id = format!("nic{}", nic_idx);
+        let up = !*vm.nic_links.get(&nic_id).unwrap_or(&true);
+        self.send_selected(VmCmd::SetLink { name: nic_id, up }, "toggle NIC link");
     }
 
     pub fn launch_spice_selected(&mut self) {
@@ -534,10 +456,50 @@ impl App {
         }
     }
 
-    pub async fn tick(&mut self) {
+    /// Cheap, non-blocking housekeeping: refresh cached status and report finished commands.
+    pub fn tick(&mut self) {
         for vm in &mut self.vms {
-            vm.refresh_status().await;
+            vm.refresh_status(&self.outcome_tx);
         }
+        while let Ok(outcome) = self.outcome_rx.try_recv() {
+            self.handle_outcome(outcome);
+        }
+    }
+
+    fn handle_outcome(&mut self, outcome: CmdOutcome) {
+        let CmdOutcome { vm: name, cmd, result } = outcome;
+        if let Err(e) = &result {
+            tracing::error!(vm = %name, ?cmd, error = %e, "QMP command failed");
+        }
+        let msg = match (&cmd, &result) {
+            (VmCmd::Powerdown, Ok(_)) => format!("Sent ACPI shutdown signal to '{}'.", name),
+            (VmCmd::Stop, Ok(_)) => format!("Paused VM '{}'.", name),
+            (VmCmd::Cont, Ok(_)) => format!("Resumed VM '{}'.", name),
+            (VmCmd::SetLink { name: nic, up }, Ok(_)) => {
+                let mut warning = "";
+                if let Some(vm) = self.vms.iter_mut().find(|v| v.config.name == name) {
+                    vm.nic_links.insert(nic.clone(), *up);
+                    // Warn if taking down the primary NIC while port forwards are configured
+                    if !*up && nic == "nic0" && !vm.config.port_forwards.is_empty() {
+                        warning = " [⚠ Taking down primary NIC disconnects active port forwards!]";
+                    }
+                }
+                format!(
+                    "Link for '{} ({})' set to {}.{}",
+                    name,
+                    nic,
+                    if *up { "UP" } else { "DOWN" },
+                    warning
+                )
+            }
+            (VmCmd::Powerdown, Err(e)) => format!("Failed to ACPI shutdown '{}': {}", name, e),
+            (VmCmd::Stop, Err(e)) => format!("Failed to pause '{}': {}", name, e),
+            (VmCmd::Cont, Err(e)) => format!("Failed to resume '{}': {}", name, e),
+            (VmCmd::SetLink { name: nic, .. }, Err(e)) => {
+                format!("Failed to toggle {} on '{}': {}", nic, name, e)
+            }
+        };
+        self.status_message = Some(msg);
     }
 
     pub fn select_next(&mut self) {

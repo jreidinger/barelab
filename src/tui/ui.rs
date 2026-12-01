@@ -447,7 +447,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
             .find(|n| n.network_type == crate::config::NetworkType::Tap);
         if let Some(tn) = tap_nic {
             let ifname = tn.tap_ifname.as_deref().unwrap_or("tap0");
-            let ip_info = crate::system::get_interface_ipv4(ifname);
+            let ip_info = app.host_info.borrow().ipv4(ifname).cloned();
             let (host_ip_str, guest_ip_str) = if let Some(info) = &ip_info {
                 (
                     format!("{}/{}", info.ip, info.prefix_len),
@@ -527,7 +527,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
         // 2. Enterprise Proxy Testing
         let (proxy_ip_str, proxy_hint_str) = if let Some(tn) = tap_nic {
             let ifname = tn.tap_ifname.as_deref().unwrap_or("tap0");
-            let host_ip = crate::system::get_interface_ipv4(ifname)
+            let host_ip = app.host_info.borrow().ipv4(ifname).cloned()
                 .map(|info| info.ip)
                 .unwrap_or_else(|| "192.168.100.1".to_string());
             (
@@ -2023,7 +2023,7 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
                     }
                     crate::config::NetworkType::Tap => {
                         let ifname = n.tap_ifname.as_deref().unwrap_or("tap0");
-                        if let Some(info) = crate::system::get_interface_ipv4(ifname) {
+                        if let Some(info) = app.host_info.borrow().ipv4(ifname).cloned() {
                             format!(
                                 "Host TAP ({} - Host/GW: {}/{} │ Guest GW: {})",
                                 ifname, info.ip, info.prefix_len, info.ip
@@ -2184,7 +2184,7 @@ fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
             ));
             add_spans.push(Span::raw(" (Space to cycle)   "));
 
-            let tap_info = crate::system::get_interface_ipv4(&nm.input_tap_ifname);
+            let tap_info = app.host_info.borrow().ipv4(&nm.input_tap_ifname).cloned();
             if let Some(info) = tap_info {
                 add_spans.push(Span::styled(
                     format!(

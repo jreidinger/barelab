@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 
 pub fn host_cpu_cores() -> usize {
@@ -22,42 +23,18 @@ pub fn host_total_memory_mib() -> Option<u64> {
     None
 }
 
+/// Names of TAP interfaces visible on the host (cheap sysfs scan, no process spawn).
+/// Falls back to `tap0` so the UI always has a sensible default to offer.
 pub fn list_host_tap_devices() -> Vec<String> {
     let mut taps = Vec::new();
-
-    // 1. Check /sys/class/net
     if let Ok(entries) = fs::read_dir("/sys/class/net") {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let tun_flags = entry.path().join("tun_flags");
-            if tun_flags.exists() || name.starts_with("tap") {
+            if entry.path().join("tun_flags").exists() || name.starts_with("tap") {
                 taps.push(name);
             }
         }
     }
-
-    // 2. Fallback: try `ip tuntap list`
-    if taps.is_empty() {
-        for ip_cmd in &["ip", "/sbin/ip", "/usr/sbin/ip"] {
-            if let Ok(output) = std::process::Command::new(ip_cmd)
-                .args(["tuntap", "list"])
-                .output()
-            {
-                if output.status.success() {
-                    let text = String::from_utf8_lossy(&output.stdout);
-                    for line in text.lines() {
-                        if let Some(ifname) = line.split(':').next() {
-                            let ifname = ifname.trim().to_string();
-                            if !ifname.is_empty() && !taps.contains(&ifname) {
-                                taps.push(ifname);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     taps.sort();
     taps.dedup();
     if taps.is_empty() {
@@ -72,43 +49,46 @@ pub struct InterfaceIpInfo {
     pub prefix_len: u8,
 }
 
-pub fn parse_ipv4_from_addr_output(text: &str) -> Option<InterfaceIpInfo> {
+/// Parse `ip -4 -o addr show` output into the first IPv4 address of each interface.
+/// Lines look like: `2: eth0    inet 192.168.1.5/24 brd 192.168.1.255 scope global eth0\ ...`
+pub fn parse_ipv4_oneline_output(text: &str) -> HashMap<String, InterfaceIpInfo> {
+    let mut map = HashMap::new();
     for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with("inet ") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 2 {
-                let cidr = parts[1];
-                let mut split = cidr.split('/');
-                if let (Some(ip_str), Some(prefix_str)) = (split.next(), split.next()) {
-                    if let Ok(prefix) = prefix_str.parse::<u8>() {
-                        return Some(InterfaceIpInfo {
-                            ip: ip_str.to_string(),
-                            prefix_len: prefix,
-                        });
-                    }
-                }
-            }
-        }
+        let mut parts = line.split_whitespace();
+        let (Some(_idx), Some(ifname), Some("inet"), Some(cidr)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Some((ip, prefix)) = cidr.split_once('/') else {
+            continue;
+        };
+        let Ok(prefix_len) = prefix.parse::<u8>() else {
+            continue;
+        };
+        let ifname = ifname.split('@').next().unwrap_or(ifname).to_string();
+        map.entry(ifname).or_insert(InterfaceIpInfo {
+            ip: ip.to_string(),
+            prefix_len,
+        });
     }
-    None
+    map
 }
 
-pub fn get_interface_ipv4(ifname: &str) -> Option<InterfaceIpInfo> {
-    for ip_cmd in &["ip", "/sbin/ip", "/usr/sbin/ip"] {
+/// Blocking: spawns `ip`. Must only be called from a background/blocking context,
+/// never from the render path.
+pub fn query_host_ipv4() -> HashMap<String, InterfaceIpInfo> {
+    for ip_cmd in ["ip", "/sbin/ip", "/usr/sbin/ip"] {
         if let Ok(output) = std::process::Command::new(ip_cmd)
-            .args(["-4", "addr", "show", "dev", ifname])
+            .args(["-4", "-o", "addr", "show"])
             .output()
         {
             if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Some(info) = parse_ipv4_from_addr_output(&text) {
-                    return Some(info);
-                }
+                return parse_ipv4_oneline_output(&String::from_utf8_lossy(&output.stdout));
             }
         }
     }
-    None
+    HashMap::new()
 }
 
 #[cfg(test)]
@@ -121,16 +101,19 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_ip_addr_output() {
-        let sample = "69: tap0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc pfifo_fast state DOWN group default qlen 1000\n    link/ether de:29:c2:61:ef:21 brd ff:ff:ff:ff:ff:ff\n    inet 192.168.100.1/24 scope global tap0\n       valid_lft forever preferred_lft forever\n";
-        let info = parse_ipv4_from_addr_output(sample);
+    fn test_parse_ip_oneline_output() {
+        let sample = "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n\
+69: tap0    inet 192.168.100.1/24 scope global tap0\\       valid_lft forever preferred_lft forever\n\
+69: tap0    inet 10.9.9.9/16 scope global secondary tap0\\       valid_lft forever\n\
+7: veth1@if6    inet 172.17.0.1/16 brd 172.17.255.255 scope global veth1\n\
+garbage line\n";
+        let m = parse_ipv4_oneline_output(sample);
+        assert_eq!(m.len(), 3);
         assert_eq!(
-            info,
-            Some(InterfaceIpInfo {
-                ip: "192.168.100.1".to_string(),
-                prefix_len: 24,
-            })
+            m["tap0"],
+            InterfaceIpInfo { ip: "192.168.100.1".into(), prefix_len: 24 }
         );
+        assert_eq!(m["veth1"].ip, "172.17.0.1");
     }
 
     #[test]

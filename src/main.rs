@@ -9,10 +9,10 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io;
 use std::time::Duration;
-use tokio::time::sleep;
 
 mod config;
 pub mod errors;
+mod host_info;
 pub mod logging;
 mod paths;
 mod qemu;
@@ -37,8 +37,9 @@ async fn main() -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(paths)?;
-    app.tick().await;
+    let host_info = host_info::spawn().await;
+    let mut app = App::new(paths, host_info)?;
+    app.tick();
     let mut event_stream = EventStream::new();
 
     let res = run_app(&mut terminal, &mut app, &mut event_stream).await;
@@ -60,6 +61,8 @@ async fn run_app<B: ratatui::backend::Backend>(
     app: &mut App,
     event_stream: &mut EventStream,
 ) -> Result<()> {
+    let mut ticker = tokio::time::interval(Duration::from_millis(250));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while !app.should_quit {
         terminal.draw(|f| render(f, app))?;
 
@@ -81,8 +84,8 @@ async fn run_app<B: ratatui::backend::Backend>(
                     handle_key_event(app, key).await;
                 }
             }
-            _ = sleep(Duration::from_millis(250)) => {
-                app.tick().await;
+            _ = ticker.tick() => {
+                app.tick();
             }
         }
     }

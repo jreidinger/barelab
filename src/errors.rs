@@ -72,7 +72,7 @@ pub enum QemuError {
 
 #[derive(Error, Debug)]
 pub enum QmpError {
-    #[error("Failed to connect to QMP socket '{path}' after multiple retries: {source}")]
+    #[error("Failed to connect to QMP socket '{path}' {source}")]
     ConnectionFailed {
         path: PathBuf,
         #[source]
@@ -94,6 +94,11 @@ pub enum QmpError {
 
     #[error("QMP command '{command}' failed: {details}")]
     CommandFailed { command: String, details: String },
+
+    /// The peer did not answer in time. The stream may still deliver a late reply,
+    /// so the connection must be discarded rather than reused.
+    #[error("QMP '{what}' timed out")]
+    Timeout { what: String },
 }
 
 #[derive(Error, Debug)]

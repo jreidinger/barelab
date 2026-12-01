@@ -61,8 +61,7 @@ pub struct NetworkManagerModal {
 }
 
 impl NetworkManagerModal {
-    pub fn new(initial_networks: Vec<NetworkConfig>) -> Self {
-        let host_tap_devices = crate::system::list_host_tap_devices();
+    pub fn new(initial_networks: Vec<NetworkConfig>, host_tap_devices: Vec<String>) -> Self {
         let default_tap = host_tap_devices
             .first()
             .cloned()
@@ -254,7 +253,7 @@ mod tests {
                 mac: None,
                 model: "e1000e".to_string(),
             },
-        ]);
+        ], vec!["tap0".to_string()]);
 
         assert_eq!(modal.networks.len(), 2);
 

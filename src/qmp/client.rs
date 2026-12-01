@@ -1,174 +1,160 @@
 use crate::errors::QmpError;
-use crate::qmp::protocol::{QmpCommand, QmpMessage, VmStatus};
+use crate::qmp::protocol::{QmpCommand, QmpEvent, QmpMessage, VmStatus};
 use futures::{SinkExt, StreamExt};
+use std::collections::VecDeque;
+use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 use tokio::net::UnixStream;
-use tokio::time::sleep;
+use tokio::time::timeout;
 use tokio_util::codec::{Framed, LinesCodec};
+
+/// Upper bound for the greeting/capabilities handshake and for any single command.
+pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct QmpClient {
     framed: Framed<UnixStream, LinesCodec>,
+    /// Events received while waiting for a command reply; drained via `take_events`.
+    pending_events: VecDeque<QmpEvent>,
+}
+
+async fn with_timeout<T>(
+    what: &str,
+    fut: impl Future<Output = Result<T, QmpError>>,
+) -> Result<T, QmpError> {
+    timeout(IO_TIMEOUT, fut)
+        .await
+        .map_err(|_| QmpError::Timeout {
+            what: what.to_string(),
+        })?
+}
+
+fn parse(line: &str) -> Result<QmpMessage, QmpError> {
+    serde_json::from_str(line).map_err(|source| QmpError::ParseError {
+        message: line.to_string(),
+        source,
+    })
 }
 
 impl QmpClient {
+    /// Single connection attempt plus handshake. Retrying is the caller's policy.
     pub async fn connect<P: AsRef<Path>>(socket_path: P) -> Result<Self, QmpError> {
-        let mut attempts = 0;
-        let stream = loop {
-            match UnixStream::connect(socket_path.as_ref()).await {
-                Ok(s) => break s,
-                Err(e) => {
-                    attempts += 1;
-                    if attempts > 50 {
-                        return Err(QmpError::ConnectionFailed {
-                            path: socket_path.as_ref().to_path_buf(),
-                            source: e,
-                        });
-                    }
-                    sleep(Duration::from_millis(100)).await;
-                }
-            }
+        let path = socket_path.as_ref();
+        let stream = with_timeout("connect", async {
+            UnixStream::connect(path)
+                .await
+                .map_err(|source| QmpError::ConnectionFailed {
+                    path: path.to_path_buf(),
+                    source,
+                })
+        })
+        .await?;
+
+        let mut client = Self {
+            framed: Framed::new(stream, LinesCodec::new()),
+            pending_events: VecDeque::new(),
         };
+        with_timeout("handshake", client.handshake()).await?;
+        Ok(client)
+    }
 
-        let mut framed = Framed::new(stream, LinesCodec::new());
-
-        // Read QMP greeting
-        let greeting_line = framed
+    async fn read_message(&mut self, what: &'static str) -> Result<QmpMessage, QmpError> {
+        let line = self
+            .framed
             .next()
             .await
-            .ok_or(QmpError::StreamClosed("closed before greeting"))?
-            .map_err(|_| QmpError::StreamClosed("read error on greeting"))?;
+            .ok_or(QmpError::StreamClosed(what))?
+            .map_err(|_| QmpError::StreamClosed(what))?;
+        parse(&line)
+    }
 
-        let greeting: QmpMessage =
-            serde_json::from_str(&greeting_line).map_err(|source| QmpError::ParseError {
-                message: greeting_line.clone(),
-                source,
-            })?;
-
-        match greeting {
-            QmpMessage::Greeting { .. } => (),
-            _ => {
+    async fn handshake(&mut self) -> Result<(), QmpError> {
+        match self.read_message("closed before greeting").await? {
+            QmpMessage::Greeting { .. } => {}
+            other => {
                 return Err(QmpError::HandshakeFailed(format!(
-                    "Expected greeting but received: {}",
-                    greeting_line
+                    "Expected greeting but received: {:?}",
+                    other
                 )))
             }
         }
 
-        // Send qmp_capabilities handshake
         let cap_cmd = serde_json::to_string(&QmpCommand::capabilities())
             .map_err(|e| QmpError::HandshakeFailed(e.to_string()))?;
-        framed
+        self.framed
             .send(cap_cmd)
             .await
             .map_err(|_| QmpError::StreamClosed("failed to send handshake"))?;
 
-        // Await capabilities response (ignoring any interim events)
         loop {
-            let resp_line = framed
-                .next()
-                .await
-                .ok_or(QmpError::StreamClosed("closed waiting for handshake"))?
-                .map_err(|_| QmpError::StreamClosed("read error on handshake"))?;
-
-            let msg: QmpMessage =
-                serde_json::from_str(&resp_line).map_err(|source| QmpError::ParseError {
-                    message: resp_line.clone(),
-                    source,
-                })?;
-
-            match msg {
-                QmpMessage::Response { .. } => break,
-                QmpMessage::Event { .. } => continue,
+            match self.read_message("closed waiting for handshake").await? {
+                QmpMessage::Response { .. } => return Ok(()),
                 QmpMessage::Error { error } => {
-                    return Err(QmpError::HandshakeFailed(format!("{:?}", error)));
+                    return Err(QmpError::HandshakeFailed(format!("{:?}", error)))
                 }
-                QmpMessage::Greeting { .. } => continue,
+                QmpMessage::Event { .. } | QmpMessage::Greeting { .. } => continue,
             }
         }
-
-        Ok(Self { framed })
     }
 
+    /// Execute a command and wait for its reply (bounded by `IO_TIMEOUT`).
+    /// Events that arrive in the meantime are queued for `take_events`.
+    /// After `QmpError::Timeout` the connection is unusable (a late reply would be
+    /// mistaken for the next command's) and must be dropped.
     pub async fn execute(&mut self, cmd: &QmpCommand) -> Result<serde_json::Value, QmpError> {
         let cmd_str = serde_json::to_string(cmd).map_err(|e| QmpError::CommandFailed {
             command: cmd.execute.clone(),
             details: e.to_string(),
         })?;
-
-        self.framed
-            .send(cmd_str)
-            .await
-            .map_err(|_| QmpError::StreamClosed("write error during command"))?;
-
-        // Read until we get a Response or Error
-        loop {
-            let line = self
-                .framed
-                .next()
+        with_timeout(&cmd.execute, async {
+            self.framed
+                .send(cmd_str)
                 .await
-                .ok_or(QmpError::StreamClosed(
-                    "closed waiting for command response",
-                ))?
-                .map_err(|_| QmpError::StreamClosed("read error during response"))?;
-
-            let msg: QmpMessage =
-                serde_json::from_str(&line).map_err(|source| QmpError::ParseError {
-                    message: line.clone(),
-                    source,
-                })?;
-
-            match msg {
-                QmpMessage::Response { return_value } => return Ok(return_value),
-                QmpMessage::Error { error } => {
-                    return Err(QmpError::CommandFailed {
-                        command: cmd.execute.clone(),
-                        details: format!("{:?}", error),
-                    });
-                }
-                QmpMessage::Event { event, data } => {
-                    if event == "WATCHDOG" {
-                        tracing::warn!("Hardware Watchdog timer expired! QEMU triggered reset action: {:?}", data);
+                .map_err(|_| QmpError::StreamClosed("write error during command"))?;
+            loop {
+                match self.read_message("closed waiting for command response").await? {
+                    QmpMessage::Response { return_value } => return Ok(return_value),
+                    QmpMessage::Error { error } => {
+                        return Err(QmpError::CommandFailed {
+                            command: cmd.execute.clone(),
+                            details: format!("{:?}", error),
+                        })
                     }
-                    continue;
+                    QmpMessage::Event { event, data } => {
+                        self.pending_events.push_back(QmpEvent { name: event, data })
+                    }
+                    QmpMessage::Greeting { .. } => {}
                 }
-                QmpMessage::Greeting { .. } => continue,
+            }
+        })
+        .await
+    }
+
+    /// Events queued while a command was in flight.
+    pub fn take_events(&mut self) -> Vec<QmpEvent> {
+        self.pending_events.drain(..).collect()
+    }
+
+    /// Wait for the next asynchronous event. Cancel-safe, so it can sit in a `select!`.
+    /// Errors when the peer closes the connection.
+    pub async fn next_event(&mut self) -> Result<QmpEvent, QmpError> {
+        if let Some(ev) = self.pending_events.pop_front() {
+            return Ok(ev);
+        }
+        loop {
+            if let QmpMessage::Event { event, data } =
+                self.read_message("connection closed").await?
+            {
+                return Ok(QmpEvent { name: event, data });
             }
         }
     }
 
     pub async fn query_status(&mut self) -> Result<VmStatus, QmpError> {
         let res = self.execute(&QmpCommand::query_status()).await?;
-        let status: VmStatus =
-            serde_json::from_value(res).map_err(|source| QmpError::ParseError {
-                message: "query-status response".to_string(),
-                source,
-            })?;
-        Ok(status)
-    }
-
-    pub async fn stop(&mut self) -> Result<(), QmpError> {
-        self.execute(&QmpCommand::stop()).await?;
-        Ok(())
-    }
-
-    pub async fn cont(&mut self) -> Result<(), QmpError> {
-        self.execute(&QmpCommand::cont()).await?;
-        Ok(())
-    }
-
-    pub async fn system_powerdown(&mut self) -> Result<(), QmpError> {
-        self.execute(&QmpCommand::system_powerdown()).await?;
-        Ok(())
-    }
-
-    pub async fn quit(&mut self) -> Result<(), QmpError> {
-        self.execute(&QmpCommand::quit()).await?;
-        Ok(())
-    }
-
-    pub async fn set_link(&mut self, device_name: &str, up: bool) -> Result<(), QmpError> {
-        self.execute(&QmpCommand::set_link(device_name, up)).await?;
-        Ok(())
+        serde_json::from_value(res).map_err(|source| QmpError::ParseError {
+            message: "query-status response".to_string(),
+            source,
+        })
     }
 }

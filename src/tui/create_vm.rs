@@ -549,14 +549,12 @@ impl CreateVmForm {
                 }
             }
             WizardMode::Edit { original_name } => {
-                if original_name != name {
-                    if target_config_path.exists() {
-                        return Err(VmCreationError::Validation(format!(
-                            "A machine config with name '{}' already exists at '{}'",
-                            name,
-                            target_config_path.display()
-                        )));
-                    }
+                if original_name != name && target_config_path.exists() {
+                    return Err(VmCreationError::Validation(format!(
+                        "A machine config with name '{}' already exists at '{}'",
+                        name,
+                        target_config_path.display()
+                    )));
                 }
             }
         }

@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::OwnedWriteHalf;
@@ -12,6 +13,17 @@ const MAX_HISTORY_LINES: usize = 1000;
 pub struct SerialConsole {
     lines: Arc<Mutex<VecDeque<String>>>,
     writer: Arc<tokio::sync::Mutex<Option<OwnedWriteHalf>>>,
+    /// True while a connect/read task is alive, so reconnects never create a second reader.
+    active: Arc<AtomicBool>,
+}
+
+fn push_line(lines: &Mutex<VecDeque<String>>, raw: &str) {
+    let cleaned = strip_ansi_escapes(raw);
+    let mut lines = lines.lock().unwrap();
+    if lines.len() >= MAX_HISTORY_LINES {
+        lines.pop_front();
+    }
+    lines.push_back(cleaned);
 }
 
 impl SerialConsole {
@@ -19,55 +31,57 @@ impl SerialConsole {
         Self {
             lines: Arc::new(Mutex::new(VecDeque::new())),
             writer: Arc::new(tokio::sync::Mutex::new(None)),
+            active: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    pub async fn connect<P: AsRef<Path>>(&self, socket_path: P) -> Result<()> {
-        let stream = UnixStream::connect(socket_path.as_ref())
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to connect to serial socket at {:?}",
-                    socket_path.as_ref()
-                )
-            })?;
+    /// True while a connection attempt or an established session is running.
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
 
+    /// Connect in the background and pump output into the history buffer until the
+    /// peer closes. No-op if a session is already active.
+    pub fn spawn_connect(&self, socket_path: PathBuf) {
+        if self.active.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = this.session(&socket_path).await {
+                tracing::debug!(error = %e, "serial session ended");
+            }
+            *this.writer.lock().await = None;
+            this.active.store(false, Ordering::Release);
+        });
+    }
+
+    async fn session(&self, socket_path: &Path) -> Result<()> {
+        let stream = UnixStream::connect(socket_path)
+            .await
+            .with_context(|| format!("Failed to connect to serial socket at {:?}", socket_path))?;
         let (mut reader, writer) = stream.into_split();
         *self.writer.lock().await = Some(writer);
 
-        let lines_clone = Arc::clone(&self.lines);
-        tokio::spawn(async move {
-            let mut buf = [0u8; 1024];
-            let mut current_line = String::new();
-
-            while let Ok(n) = reader.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-                for &b in &buf[..n] {
-                    if b == b'\n' {
-                        let cleaned = strip_ansi_escapes(&current_line);
-                        let mut lines = lines_clone.lock().unwrap();
-                        if lines.len() >= MAX_HISTORY_LINES {
-                            lines.pop_front();
-                        }
-                        lines.push_back(cleaned);
-                        current_line.clear();
-                    } else if b != b'\r' {
-                        current_line.push(b as char);
-                    }
+        let mut buf = [0u8; 1024];
+        let mut current_line = String::new();
+        loop {
+            let n = reader.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            for &b in &buf[..n] {
+                if b == b'\n' {
+                    push_line(&self.lines, &current_line);
+                    current_line.clear();
+                } else if b != b'\r' {
+                    current_line.push(b as char);
                 }
             }
-            if !current_line.is_empty() {
-                let cleaned = strip_ansi_escapes(&current_line);
-                let mut lines = lines_clone.lock().unwrap();
-                if lines.len() >= MAX_HISTORY_LINES {
-                    lines.pop_front();
-                }
-                lines.push_back(cleaned);
-            }
-        });
-
+        }
+        if !current_line.is_empty() {
+            push_line(&self.lines, &current_line);
+        }
         Ok(())
     }
 

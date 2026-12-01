@@ -53,16 +53,16 @@ async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
             app.start_selected().await;
         }
         KeyCode::Char('d') => {
-            app.stop_selected().await;
+            app.stop_selected();
         }
         KeyCode::Char('k') => {
             app.force_kill_selected().await;
         }
         KeyCode::Char('p') => {
-            app.pause_resume_selected().await;
+            app.pause_resume_selected();
         }
         KeyCode::Char('n') => {
-            app.toggle_network_link_selected().await;
+            app.toggle_network_link_selected();
         }
         KeyCode::Char('g') => {
             app.launch_spice_selected();
@@ -734,7 +734,7 @@ async fn handle_nic_toggle_popup_keys(app: &mut App, key: KeyEvent) {
         KeyCode::Enter | KeyCode::Char(' ') => {
             let selected_nic = app.nic_popup_selected;
             app.active_view = ActiveView::FleetDashboard;
-            app.toggle_specific_nic(selected_nic).await;
+            app.toggle_specific_nic(selected_nic);
         }
         _ => {}
     }

@@ -429,11 +429,11 @@ async fn handle_port_forward_keys(app: &mut App, key: KeyEvent) {
                     } else if c == 'e' || c == 'E' {
                         modal.load_selected_for_editing();
                     } else if c == '1' {
-                        modal.add_preset("tcp", 2222, 22);
+                        modal.add_preset(crate::config::Protocol::Tcp, 2222, 22);
                     } else if c == '2' {
-                        modal.add_preset("tcp", 8080, 80);
+                        modal.add_preset(crate::config::Protocol::Tcp, 8080, 80);
                     } else if c == '3' {
-                        modal.add_preset("tcp", 8443, 443);
+                        modal.add_preset(crate::config::Protocol::Tcp, 8443, 443);
                     } else if c == 'd' || c == 'D' {
                         modal.delete_selected();
                     }

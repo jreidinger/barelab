@@ -129,7 +129,7 @@ pub fn next_available_ssh_port(existing_machines: &[MachineConfig]) -> u16 {
         let is_taken_by_vm = existing_machines.iter().any(|m| {
             m.port_forwards
                 .iter()
-                .any(|pf| pf.host == candidate && pf.proto == "tcp")
+                .any(|pf| pf.host == candidate && pf.proto == crate::config::Protocol::Tcp)
         });
         let is_bound_on_host = std::net::TcpListener::bind(("127.0.0.1", candidate)).is_err();
 
@@ -193,7 +193,7 @@ impl CreateVmForm {
             port_forwards: vec![PortForward {
                 host: ssh_port,
                 guest: 22,
-                proto: "tcp".to_string(),
+                proto: crate::config::Protocol::Tcp,
             }],
             spice_enabled: true,
             spice_port,
@@ -293,7 +293,7 @@ impl CreateVmForm {
                 }
             }
 
-            if pf.proto == "tcp" && std::net::TcpListener::bind(("127.0.0.1", pf.host)).is_err() {
+            if pf.proto == crate::config::Protocol::Tcp && std::net::TcpListener::bind(("127.0.0.1", pf.host)).is_err() {
                 return Some(format!("Host port {} is already in use on host", pf.host));
             }
         }
@@ -395,7 +395,9 @@ impl CreateVmForm {
     pub fn handle_char(&mut self, c: char, default_disks_dir: &Path) {
         match self.focused_field {
             FormField::Name => {
-                if c.is_alphanumeric() || c == '-' || c == '_' {
+                if (c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    && self.name.len() < crate::config::MAX_VM_NAME_LEN
+                {
                     self.name.push(c);
                     if let Some(first_disk) = self.drives.first_mut() {
                         first_disk.path = default_disks_dir.join(format!("{}.qcow2", self.name));
@@ -515,11 +517,7 @@ impl CreateVmForm {
         paths: &AppPaths,
     ) -> Result<MachineConfig, VmCreationError> {
         let name = self.name.trim();
-        if name.is_empty() {
-            return Err(VmCreationError::Validation(
-                "VM Name cannot be empty.".to_string(),
-            ));
-        }
+        crate::config::validate_vm_name(name).map_err(VmCreationError::Validation)?;
 
         let vcpu: u32 = self.vcpu.parse().map_err(|_| {
             VmCreationError::Validation("vCPU must be a positive integer".to_string())
@@ -795,7 +793,7 @@ mod tests {
             port_forwards: vec![PortForward {
                 host: 2222,
                 guest: 22,
-                proto: "tcp".to_string(),
+                proto: crate::config::Protocol::Tcp,
             }],
             spice: Some(SpiceConfig {
                 enabled: true,

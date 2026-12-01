@@ -1,4 +1,4 @@
-use crate::config::{MachineConfig, PortForward};
+use crate::config::{MachineConfig, PortForward, Protocol};
 use std::net::TcpListener;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub struct PortForwardModal {
     pub selected_rule_index: usize,
     pub editing_rule_index: Option<usize>,
     pub focused: PfFocus,
-    pub input_proto: String,
+    pub input_proto: Protocol,
     pub input_host: String,
     pub input_guest: String,
     pub error_message: Option<String>,
@@ -60,7 +60,7 @@ impl PortForwardModal {
             selected_rule_index: 0,
             editing_rule_index: None,
             focused: PfFocus::RulesList,
-            input_proto: "tcp".to_string(),
+            input_proto: Protocol::Tcp,
             input_host: "8080".to_string(),
             input_guest: "80".to_string(),
             error_message: None,
@@ -77,12 +77,12 @@ impl PortForwardModal {
         if self.selected_rule_index < self.rules.len() {
             let r = &self.rules[self.selected_rule_index];
             self.editing_rule_index = Some(self.selected_rule_index);
-            self.input_proto = r.proto.clone();
+            self.input_proto = r.proto;
             self.input_host = r.host.to_string();
             self.input_guest = r.guest.to_string();
         } else {
             self.editing_rule_index = None;
-            self.input_proto = "tcp".to_string();
+            self.input_proto = Protocol::Tcp;
             self.input_host.clear();
             self.input_guest.clear();
         }
@@ -100,7 +100,7 @@ impl PortForwardModal {
         self.focused = PfFocus::InputHost;
     }
 
-    pub fn find_next_available_host_port(&self, start: u16, proto: &str) -> u16 {
+    pub fn find_next_available_host_port(&self, start: u16, proto: Protocol) -> u16 {
         let mut candidate = start;
         loop {
             let in_this_vm = self.rules.iter().enumerate().any(|(i, r)| {
@@ -113,7 +113,7 @@ impl PortForwardModal {
                     .any(|pf| pf.host == candidate && pf.proto == proto)
             });
 
-            let host_bound = if proto == "tcp" {
+            let host_bound = if proto == Protocol::Tcp {
                 TcpListener::bind(("127.0.0.1", candidate)).is_err()
             } else {
                 false
@@ -130,7 +130,7 @@ impl PortForwardModal {
         }
     }
 
-    pub fn host_port_conflict_warning(&self, port: u16, proto: &str) -> Option<String> {
+    pub fn host_port_conflict_warning(&self, port: u16, proto: Protocol) -> Option<String> {
         for (i, r) in self.rules.iter().enumerate() {
             if Some(i) != self.editing_rule_index && r.host == port && r.proto == proto {
                 return Some(format!("Host port {} is already mapped in this VM", port));
@@ -148,7 +148,7 @@ impl PortForwardModal {
             }
         }
 
-        if proto == "tcp" && TcpListener::bind(("127.0.0.1", port)).is_err() {
+        if proto == Protocol::Tcp && TcpListener::bind(("127.0.0.1", port)).is_err() {
             return Some(format!("Host port {} is already in use on host", port));
         }
 
@@ -158,18 +158,18 @@ impl PortForwardModal {
     pub fn current_host_warning(&self) -> Option<String> {
         if let Ok(h) = self.input_host.trim().parse::<u16>() {
             if h > 0 {
-                return self.host_port_conflict_warning(h, &self.input_proto.to_lowercase());
+                return self.host_port_conflict_warning(h, self.input_proto);
             }
         }
         None
     }
 
-    pub fn add_preset(&mut self, proto: &str, base_host: u16, guest: u16) {
+    pub fn add_preset(&mut self, proto: Protocol, base_host: u16, guest: u16) {
         let host = self.find_next_available_host_port(base_host, proto);
         self.rules.push(PortForward {
             host,
             guest,
-            proto: proto.to_string(),
+            proto,
         });
         self.selected_rule_index = self.rules.len();
         self.sync_form_to_selection();
@@ -207,10 +207,7 @@ impl PortForwardModal {
     }
 
     pub fn toggle_proto(&mut self) {
-        self.input_proto = match self.input_proto.as_str() {
-            "tcp" => "udp".to_string(),
-            _ => "tcp".to_string(),
-        };
+        self.input_proto = self.input_proto.toggle();
     }
 
     pub fn add_or_update_rule(&mut self) -> bool {
@@ -230,8 +227,8 @@ impl PortForwardModal {
             }
         };
 
-        let proto = self.input_proto.to_lowercase();
-        if let Some(warn) = self.host_port_conflict_warning(host, &proto) {
+        let proto = self.input_proto;
+        if let Some(warn) = self.host_port_conflict_warning(host, proto) {
             self.error_message = Some(warn);
             return false;
         }
@@ -267,21 +264,21 @@ mod tests {
         assert!(modal.rules.is_empty());
 
         // Preset SSH (2222)
-        modal.add_preset("tcp", 2222, 22);
+        modal.add_preset(crate::config::Protocol::Tcp, 2222, 22);
         assert_eq!(modal.rules.len(), 1);
         assert_eq!(modal.rules[0].host, 2222);
 
         // Next SSH preset call auto-picks next free port (2223)
-        modal.add_preset("tcp", 2222, 22);
+        modal.add_preset(crate::config::Protocol::Tcp, 2222, 22);
         assert_eq!(modal.rules.len(), 2);
         assert_eq!(modal.rules[1].host, 2223);
 
         // HTTP preset auto-allocation (8080, then 8081)
-        modal.add_preset("tcp", 8080, 80);
+        modal.add_preset(crate::config::Protocol::Tcp, 8080, 80);
         assert_eq!(modal.rules.len(), 3);
         assert_eq!(modal.rules[2].host, 8080);
 
-        modal.add_preset("tcp", 8080, 80);
+        modal.add_preset(crate::config::Protocol::Tcp, 8080, 80);
         assert_eq!(modal.rules.len(), 4);
         assert_eq!(modal.rules[3].host, 8081);
 
@@ -294,12 +291,12 @@ mod tests {
     #[test]
     fn test_port_forward_custom_rule() {
         let mut modal = PortForwardModal::new(vec![], vec![]);
-        modal.input_proto = "udp".to_string();
+        modal.input_proto = Protocol::Udp;
         modal.input_host = "5353".to_string();
         modal.input_guest = "53".to_string();
         assert!(modal.add_or_update_rule());
         assert_eq!(modal.rules.len(), 1);
-        assert_eq!(modal.rules[0].proto, "udp");
+        assert_eq!(modal.rules[0].proto, Protocol::Udp);
         assert_eq!(modal.rules[0].host, 5353);
         assert_eq!(modal.rules[0].guest, 53);
 
@@ -324,7 +321,7 @@ mod tests {
             vec![PortForward {
                 host: 2222,
                 guest: 22,
-                proto: "tcp".to_string(),
+                proto: Protocol::Tcp,
             }],
             vec![],
         );

@@ -132,6 +132,17 @@ pub fn find_single_uefi_rom() -> Option<&'static str> {
     single_roms.into_iter().find(|p| Path::new(p).exists())
 }
 
+/// Escape a value for QEMU's comma-separated option syntax (`,` -> `,,`), so
+/// paths/serials/names containing commas can't break out into extra options.
+/// see https://www.qemu.org/docs/master/system/qemu-manpage.html#options
+pub fn escape_qemu_value(value: impl AsRef<str>) -> String {
+    value.as_ref().replace(',', ",,")
+}
+
+fn escape_qemu_path(p: &Path) -> String {
+    escape_qemu_value(p.to_string_lossy())
+}
+
 pub fn build_qemu_command(
     config: &MachineConfig,
     qmp_socket_path: &Path,
@@ -188,7 +199,7 @@ pub fn build_qemu_command(
             ));
 
             let has_overlay = config.drives.iter().any(|d| d.overlay);
-            let mut vars_spec = format!("if=pflash,format=raw,unit=1,file={}", vars_path.display());
+            let mut vars_spec = format!("if=pflash,format=raw,unit=1,file={}", escape_qemu_path(vars_path));
             if has_overlay {
                 vars_spec.push_str(",snapshot=on");
             }
@@ -204,7 +215,7 @@ pub fn build_qemu_command(
     args.push("-chardev".to_string());
     args.push(format!(
         "socket,id=qmp0,path={},server=on,wait=off",
-        qmp_socket_path.display()
+        escape_qemu_path(qmp_socket_path)
     ));
     args.push("-mon".to_string());
     args.push("chardev=qmp0,mode=control".to_string());
@@ -213,7 +224,7 @@ pub fn build_qemu_command(
     args.push("-chardev".to_string());
     args.push(format!(
         "socket,id=serial0,path={},server=on,wait=off",
-        serial_socket_path.display()
+        escape_qemu_path(serial_socket_path)
     ));
     args.push("-serial".to_string());
     args.push("chardev:serial0".to_string());
@@ -257,7 +268,7 @@ pub fn build_qemu_command(
     // Boot Order
     if let Some(boot_order) = &config.boot_order {
         args.push("-boot".to_string());
-        args.push(format!("order={}", boot_order));
+        args.push(format!("order={}", escape_qemu_value(boot_order)));
     }
 
     // Networking
@@ -309,14 +320,14 @@ pub fn build_qemu_command(
                     args.push("-netdev".to_string());
                     args.push(format!(
                         "tap,id={},ifname={},script=no,downscript=no",
-                        netdev_id, ifname
+                        netdev_id, escape_qemu_value(ifname)
                     ));
                 }
             }
 
-            let mut dev_spec = format!("{},netdev={},id={}", net.model, netdev_id, nic_id);
+            let mut dev_spec = format!("{},netdev={},id={}", escape_qemu_value(&net.model), netdev_id, nic_id);
             if let Some(mac) = &net.mac {
-                dev_spec.push_str(&format!(",mac={}", mac));
+                dev_spec.push_str(&format!(",mac={}", escape_qemu_value(mac)));
             }
             args.push("-device".to_string());
             args.push(dev_spec);
@@ -353,6 +364,7 @@ pub fn build_qemu_command(
         } else {
             String::new()
         };
+        let serial_val = escape_qemu_value(serial_val);
 
         for p in 0..path_count {
             let drive_id = if path_count > 1 {
@@ -363,7 +375,7 @@ pub fn build_qemu_command(
 
             let mut spec = format!(
                 "file={},if=none,media={},id={}",
-                drive.path.display(),
+                escape_qemu_path(&drive.path),
                 media_str,
                 drive_id
             );
@@ -489,7 +501,7 @@ pub fn build_qemu_command(
     // Hardware TPM 2.0 (FDE / Measured Boot)
     if config.tpm_enabled {
         args.push("-chardev".to_string());
-        args.push(format!("socket,id=chrtpm,path={}", tpm_socket_path.display()));
+        args.push(format!("socket,id=chrtpm,path={}", escape_qemu_path(tpm_socket_path)));
         args.push("-tpmdev".to_string());
         args.push("emulator,id=tpm0,chardev=chrtpm".to_string());
         args.push("-device".to_string());
@@ -575,7 +587,7 @@ mod tests {
             port_forwards: vec![PortForward {
                 host: 2222,
                 guest: 22,
-                proto: "tcp".to_string(),
+                proto: crate::config::Protocol::Tcp,
             }],
             spice: Some(SpiceConfig {
                 enabled: true,
@@ -772,5 +784,28 @@ mod tests {
         // Verify Watchdog
         assert!(cmd.args.contains(&"i6300esb,id=watchdog0".to_string()));
         assert!(cmd.args.contains(&"reset".to_string()));
+    }
+
+    #[test]
+    fn test_comma_escaping() {
+        assert_eq!(escape_qemu_value("a,b"), "a,,b");
+        let mut config: MachineConfig = serde_json::from_str(
+            r#"{"name":"t","drives":[{"path":"/x.qcow2","bus":"virtio"}]}"#,
+        )
+        .unwrap();
+        config.drives[0].path = PathBuf::from("/tmp/a,file=/etc/passwd.qcow2");
+        config.drives[0].serial = Some("S,readonly=on".to_string());
+        let cmd = build_qemu_command(
+            &config,
+            Path::new("/tmp/q,.sock"),
+            Path::new("/tmp/s.sock"),
+            Path::new("/tmp/v.fd"),
+            Path::new("/tmp/p.pid"),
+            Path::new("/tmp/t.sock"),
+        );
+        let joined = cmd.args.join("\n");
+        assert!(joined.contains("file=/tmp/a,,file=/etc/passwd.qcow2,if=none"));
+        assert!(joined.contains("serial=S,,readonly=on"));
+        assert!(joined.contains("path=/tmp/q,,.sock"));
     }
 }

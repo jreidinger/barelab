@@ -79,16 +79,49 @@ fn default_drive_bus() -> DriveBus {
     DriveBus::Virtio
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+impl Protocol {
+    pub fn toggle(self) -> Self {
+        match self {
+            Protocol::Tcp => Protocol::Udp,
+            Protocol::Udp => Protocol::Tcp,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Protocol::Tcp => "tcp",
+            Protocol::Udp => "udp",
+        }
+    }
+
+    pub fn as_upper_str(self) -> &'static str {
+        match self {
+            Protocol::Tcp => "TCP",
+            Protocol::Udp => "UDP",
+        }
+    }
+}
+
+impl std::fmt::Display for Protocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PortForward {
     pub host: u16,
     pub guest: u16,
-    #[serde(default = "default_protocol")]
-    pub proto: String,
-}
-
-fn default_protocol() -> String {
-    "tcp".to_string()
+    #[serde(default)]
+    pub proto: Protocol,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -194,7 +227,39 @@ fn default_memory_mib() -> u64 {
     2048
 }
 
+pub const MAX_VM_NAME_LEN: usize = 40;
+
+/// VM names become file names (config, sockets, pid, tpm dir) and QEMU `-name`
+/// values, so only a conservative, path-safe ASCII subset is allowed. The length
+/// cap keeps `<runtime_dir>/<name>.serial.sock` under the 108-byte sun_path limit.
+pub fn validate_vm_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("VM Name cannot be empty.".to_string());
+    }
+    if name.len() > MAX_VM_NAME_LEN {
+        return Err(format!("VM Name must be at most {} characters.", MAX_VM_NAME_LEN));
+    }
+    if name.starts_with('.') || name.starts_with('-') {
+        return Err("VM Name must not start with '.' or '-'.".to_string());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(
+            "VM Name may only contain letters, digits, '-', '_' and '.'.".to_string(),
+        );
+    }
+    Ok(())
+}
+
 impl MachineConfig {
+    /// Structural checks shared by hand-edited JSON (on load) and the creation form.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        validate_vm_name(&self.name).map_err(ConfigError::Validation)?;
+        Ok(())
+    }
+
     pub fn has_user_nat_network(&self) -> bool {
         self.networks
             .iter()
@@ -213,6 +278,12 @@ impl MachineConfig {
                 path: path_ref.to_path_buf(),
                 source,
             })?;
+        config.validate().map_err(|e| match e {
+            ConfigError::Validation(msg) => {
+                ConfigError::Validation(format!("{}: {}", path_ref.display(), msg))
+            }
+            other => other,
+        })?;
         Ok(config)
     }
 
@@ -280,6 +351,24 @@ impl MachineConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_validate_vm_name() {
+        for ok in ["a", "test-vm", "vm_1.2", "A9"] {
+            assert!(validate_vm_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "../x", "a/b", ".hidden", "-x", "a b", "a,b", "é", &"x".repeat(41)] {
+            assert!(validate_vm_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_bad_proto_rejected_at_parse() {
+        let r = serde_json::from_str::<MachineConfig>(
+            r#"{"name":"a","port_forwards":[{"host":1,"guest":2,"proto":"tcp,x=1"}]}"#,
+        );
+        assert!(r.is_err());
+    }
 
     #[test]
     fn test_parse_minimal_config() {
@@ -361,7 +450,7 @@ mod tests {
         assert_eq!(config.networks[1].model, "e1000e");
         assert_eq!(config.port_forwards.len(), 1);
         assert_eq!(config.port_forwards[0].host, 2222);
-        assert_eq!(config.port_forwards[0].proto, "tcp");
+        assert_eq!(config.port_forwards[0].proto, Protocol::Tcp);
         assert!(config.spice.as_ref().unwrap().enabled);
         assert_eq!(config.spice.as_ref().unwrap().port, 5901);
     }

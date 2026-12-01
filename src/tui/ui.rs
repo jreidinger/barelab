@@ -650,7 +650,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
                     Span::styled(
                         format!(
                             "  {}/{} -> {}: ",
-                            pf.proto.to_uppercase(),
+                            pf.proto.as_upper_str(),
                             pf.host,
                             pf.guest
                         ),
@@ -1049,7 +1049,7 @@ fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
         "1. VM Name:",
         &form.name,
         FormField::Name,
-        "alphanumeric, hyphens",
+        "letters, digits, - _ . (max 40)",
         None,
     ));
     let fw_warn = form.uefi_missing_warning();
@@ -1411,9 +1411,9 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
             .split(area);
 
         // 1. Presets Bar
-        let next_ssh = modal.find_next_available_host_port(2222, "tcp");
-        let next_http = modal.find_next_available_host_port(8080, "tcp");
-        let next_https = modal.find_next_available_host_port(8443, "tcp");
+        let next_ssh = modal.find_next_available_host_port(2222, crate::config::Protocol::Tcp);
+        let next_http = modal.find_next_available_host_port(8080, crate::config::Protocol::Tcp);
+        let next_https = modal.find_next_available_host_port(8443, crate::config::Protocol::Tcp);
         let presets_text = Line::from(vec![
             Span::styled(
                 "Quick Presets: ",
@@ -1470,7 +1470,7 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
                 let prefix = if is_sel { "▶ " } else { "  " };
                 let cells = vec![
                     Span::raw(format!("{}{}", prefix, i + 1)),
-                    Span::styled(r.proto.to_uppercase(), Style::default().fg(app.theme.accent_cyan)),
+                    Span::styled(r.proto.as_upper_str(), Style::default().fg(app.theme.accent_cyan)),
                     Span::styled(
                         r.host.to_string(),
                         Style::default()
@@ -1590,7 +1590,7 @@ fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
         let mut add_spans = vec![
             Span::raw("Proto: "),
             Span::styled(
-                format!("[ {} ]", modal.input_proto.to_uppercase()),
+                format!("[ {} ]", modal.input_proto.as_upper_str()),
                 proto_style,
             ),
             Span::raw(" (Space)   "),

@@ -1,14 +1,9 @@
 use anyhow::Result;
-use crossterm::{
-    event::{Event, EventStream, KeyCode, KeyModifiers},
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
+use crossterm::event::{Event, EventStream, KeyCode, KeyModifiers};
 use futures::StreamExt;
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use std::io;
 use std::time::Duration;
+use tokio::signal::unix::{signal, SignalKind};
 
 mod config;
 pub mod errors;
@@ -30,30 +25,17 @@ async fn main() -> Result<()> {
     let paths = AppPaths::new()?;
     paths.ensure_dirs()?;
 
-    // Setup terminal
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
     let host_info = host_info::spawn().await;
     let mut app = App::new(paths, host_info)?;
     app.tick();
+
+    // try_init enables raw mode + alternate screen and installs a panic hook
+    // that restores the terminal.
+    let mut terminal = ratatui::try_init()?;
     let mut event_stream = EventStream::new();
-
     let res = run_app(&mut terminal, &mut app, &mut event_stream).await;
-
-    // Restore terminal
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-
-    if let Err(err) = res {
-        eprintln!("Application error: {:?}", err);
-    }
-
-    Ok(())
+    ratatui::restore();
+    res
 }
 
 async fn run_app<B: ratatui::backend::Backend>(
@@ -61,12 +43,18 @@ async fn run_app<B: ratatui::backend::Backend>(
     app: &mut App,
     event_stream: &mut EventStream,
 ) -> Result<()> {
+    let mut sigterm = signal(SignalKind::terminate())?;
     let mut ticker = tokio::time::interval(Duration::from_millis(250));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while !app.should_quit {
         terminal.draw(|f| render(f, app))?;
 
         tokio::select! {
+            _ = sigterm.recv() => {
+                tracing::info!("Received SIGTERM, quitting");
+                app.should_quit = true;
+                break;
+            }
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("Received Ctrl-C signal, quitting");
                 app.should_quit = true;

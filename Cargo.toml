@@ -17,3 +17,12 @@ anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-journald = "0.3"
+libc = "0.2"
+
+# Any panic (also in background tasks) restores the terminal via the ratatui
+# hook and then exits, instead of leaving a half-dead TUI behind.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

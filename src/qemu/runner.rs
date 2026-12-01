@@ -26,6 +26,18 @@ pub struct QemuRunner {
     pub last_command: Arc<Mutex<Option<String>>>,
 }
 
+/// True if a NUL-separated `/proc/<pid>/cmdline` contains `-pidfile <pid_file>`.
+fn cmdline_matches(cmdline: &[u8], pid_file: &Path) -> bool {
+    let want = pid_file.as_os_str().as_encoded_bytes();
+    let mut args = cmdline.split(|&b| b == 0);
+    while let Some(arg) = args.next() {
+        if arg == b"-pidfile" {
+            return args.next() == Some(want);
+        }
+    }
+    false
+}
+
 impl QemuRunner {
     pub fn new(name: &str, paths: &AppPaths) -> Self {
         Self {
@@ -60,17 +72,12 @@ impl QemuRunner {
         }
     }
 
+    /// PID of our QEMU from the pidfile, but only if that process is alive *and*
+    /// its command line names this VM's pidfile (guards against PID reuse).
     pub fn read_pid(&self) -> Option<u32> {
-        if self.pid_file.exists() {
-            if let Ok(content) = fs::read_to_string(&self.pid_file) {
-                if let Ok(pid) = content.trim().parse::<u32>() {
-                    if Path::new(&format!("/proc/{}", pid)).exists() {
-                        return Some(pid);
-                    }
-                }
-            }
-        }
-        None
+        let pid: u32 = fs::read_to_string(&self.pid_file).ok()?.trim().parse().ok()?;
+        let cmdline = fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+        cmdline_matches(&cmdline, &self.pid_file).then_some(pid)
     }
 
     pub fn is_running(&mut self) -> bool {
@@ -86,6 +93,8 @@ impl QemuRunner {
                         "QEMU process exited"
                     );
                     self.child = None;
+                    // swtpm terminates on its own (ctrl `terminate`); tokio reaps it.
+                    self.swtpm_child = None;
                     // Preview should reflect the config again, not the last launch.
                     *self.last_command.lock().unwrap() = None;
                     let _ = fs::remove_file(&self.pid_file);
@@ -126,27 +135,6 @@ impl QemuRunner {
         let _ = fs::remove_file(&self.serial_socket);
         let _ = fs::remove_file(&self.pid_file);
 
-        if config.tpm_enabled {
-            let _ = fs::create_dir_all(&self.tpm_dir);
-            let _ = fs::remove_file(&self.tpm_socket);
-            let mut swtpm_cmd = Command::new("swtpm");
-            swtpm_cmd.args([
-                "socket",
-                "--tpmstate",
-                &format!("dir={}", self.tpm_dir.display()),
-                "--ctrl",
-                &format!("type=unixio,path={}", self.tpm_socket.display()),
-                "--tpm2",
-            ]);
-            swtpm_cmd.stdin(Stdio::null());
-            swtpm_cmd.stdout(Stdio::null());
-            swtpm_cmd.stderr(Stdio::null());
-            if let Ok(child) = swtpm_cmd.spawn() {
-                self.swtpm_child = Some(child);
-                sleep(Duration::from_millis(80)).await;
-            }
-        }
-
         if config.firmware != crate::config::Firmware::Bios
             && crate::qemu::builder::find_uefi_firmware(
                 config.firmware == crate::config::Firmware::UefiSecureBoot,
@@ -164,6 +152,13 @@ impl QemuRunner {
                 program: "qemu-system-x86_64".to_string(),
                 source: std::io::Error::new(std::io::ErrorKind::NotFound, err_msg),
             });
+        }
+
+        if config.tpm_enabled {
+            if let Err(e) = self.start_swtpm().await {
+                *self.last_error.lock().unwrap() = Some(e.to_string());
+                return Err(e);
+            }
         }
 
         let cmd_spec = build_qemu_command(
@@ -190,10 +185,16 @@ impl QemuRunner {
         cmd.stdout(Stdio::null());
         cmd.stderr(Stdio::piped());
 
-        let mut child = cmd.spawn().map_err(|source| QemuError::SpawnFailed {
-            program: cmd_spec.program.clone(),
-            source,
-        })?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(source) => {
+                self.kill_swtpm().await;
+                return Err(QemuError::SpawnFailed {
+                    program: cmd_spec.program.clone(),
+                    source,
+                });
+            }
+        };
 
         let mut stderr = child.stderr.take();
 
@@ -217,6 +218,7 @@ impl QemuRunner {
                 );
                 *self.last_error.lock().unwrap() = Some(trimmed_err.clone());
                 let _ = fs::remove_file(&self.pid_file);
+                self.kill_swtpm().await;
                 Err(QemuError::StartupFailed {
                     status,
                     stderr: trimmed_err,
@@ -246,22 +248,77 @@ impl QemuRunner {
         }
     }
 
+    /// Start swtpm and wait until its control socket exists. With `terminate`
+    /// swtpm exits by itself once QEMU drops the control connection, so it never
+    /// outlives the VM even if this app is not running.
+    async fn start_swtpm(&mut self) -> Result<(), QemuError> {
+        self.kill_swtpm().await; // leftover from a previous start
+        let _ = fs::create_dir_all(&self.tpm_dir);
+        let _ = fs::remove_file(&self.tpm_socket);
+        let spawn_err = |source| QemuError::SpawnFailed {
+            program: "swtpm".to_string(),
+            source,
+        };
+        let mut child = Command::new("swtpm")
+            .args([
+                "socket",
+                "--tpmstate",
+                &format!("dir={}", self.tpm_dir.display()),
+                "--ctrl",
+                &format!("type=unixio,path={},terminate", self.tpm_socket.display()),
+                "--tpm2",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(false)
+            .spawn()
+            .map_err(spawn_err)?;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !self.tpm_socket.exists() {
+            let exited = matches!(child.try_wait(), Ok(Some(_)));
+            if exited || tokio::time::Instant::now() >= deadline {
+                let _ = child.kill().await;
+                return Err(spawn_err(std::io::Error::other(if exited {
+                    "swtpm exited before creating its socket"
+                } else {
+                    "timed out waiting for swtpm socket"
+                })));
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        self.swtpm_child = Some(child);
+        Ok(())
+    }
+
+    async fn kill_swtpm(&mut self) {
+        if let Some(mut swtpm) = self.swtpm_child.take() {
+            let _ = swtpm.kill().await;
+        }
+        let _ = fs::remove_file(&self.tpm_socket);
+    }
+
     pub async fn force_kill(&mut self) {
         if let Some(mut child) = self.child.take() {
             tracing::info!(vm = %self.name, "Force-killing owned child QEMU process");
             let _ = child.kill().await;
             let _ = child.wait().await;
         } else if let Some(pid) = self.read_pid() {
+            // read_pid verified via cmdline that this pid really is our QEMU.
             tracing::info!(vm = %self.name, pid, "Killing externally running QEMU process");
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .status();
+            // SAFETY: plain syscall, no memory involved.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            let proc_dir = PathBuf::from(format!("/proc/{}", pid));
+            for _ in 0..50 {
+                if !proc_dir.exists() {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
         }
-        if let Some(mut swtpm) = self.swtpm_child.take() {
-            let _ = swtpm.kill().await;
-        }
+        self.kill_swtpm().await;
         *self.last_command.lock().unwrap() = None;
-        let _ = fs::remove_file(&self.tpm_socket);
         let _ = fs::remove_file(&self.pid_file);
         let _ = fs::remove_file(&self.qmp_socket);
         let _ = fs::remove_file(&self.serial_socket);
@@ -322,6 +379,17 @@ impl QemuRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cmdline_matches() {
+        let ours = Path::new("/run/my vm.pid");
+        let cmd = b"qemu-system-x86_64\0-name\0vm\0-pidfile\0/run/my vm.pid\0-m\02048M\0";
+        assert!(cmdline_matches(cmd, ours));
+        assert!(!cmdline_matches(cmd, Path::new("/run/other.pid")));
+        assert!(!cmdline_matches(b"bash\0-l\0", ours));
+        assert!(!cmdline_matches(b"qemu\0-pidfile\0", ours));
+        assert!(!cmdline_matches(b"", ours));
+    }
 
     #[test]
     fn test_command_preview_follows_passed_config() {

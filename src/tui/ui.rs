@@ -154,21 +154,18 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
             _ => app.theme.accent_red,
         };
 
-        let link_summary = if vm.nic_links.is_empty() {
-            "-".to_string()
-        } else if vm.nic_links.len() == 1 {
-            let up = *vm.nic_links.values().next().unwrap_or(&true);
-            if up {
-                "UP".to_string()
-            } else {
-                "DOWN".to_string()
-            }
-        } else {
-            let up_count = vm.nic_links.values().filter(|&&up| up).count();
-            format!("{}/{} UP", up_count, vm.nic_links.len())
+        let nic_total = vm.config.networks.len();
+        let up_count = (0..nic_total)
+            .filter(|i| !vm.nic_down.contains(&format!("nic{}", i)))
+            .count();
+        let link_summary = match nic_total {
+            0 => "-".to_string(),
+            1 if up_count == 1 => "UP".to_string(),
+            1 => "DOWN".to_string(),
+            _ => format!("{}/{} UP", up_count, nic_total),
         };
 
-        let link_color = if vm.nic_links.values().any(|&up| up) {
+        let link_color = if up_count > 0 {
             app.theme.accent_green
         } else {
             app.theme.accent_red
@@ -343,7 +340,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
 
         for (idx, net) in vm.config.networks.iter().enumerate() {
             let nic_id = format!("nic{}", idx);
-            let is_up = *vm.nic_links.get(&nic_id).unwrap_or(&true);
+            let is_up = !vm.nic_down.contains(&nic_id);
             let state_str = if is_up { "UP" } else { "DOWN" };
             let state_color = if is_up {
                 app.theme.accent_green
@@ -2274,7 +2271,7 @@ fn render_nic_toggle_popup(frame: &mut Frame, app: &App, area: Rect) {
             let prefix = if is_sel { "▶ " } else { "  " };
 
             let nic_id = format!("nic{}", i);
-            let is_up = *vm.nic_links.get(&nic_id).unwrap_or(&true);
+            let is_up = !vm.nic_down.contains(&nic_id);
             let state_str = if is_up { "UP" } else { "DOWN" };
             let state_color = if is_up { Color::Green } else { Color::Red };
 
@@ -2344,7 +2341,7 @@ fn render_command_inspect_popup(frame: &mut Frame, app: &App, area: Rect) {
 
         frame.render_widget(Clear, popup_area);
 
-        let qemu_cmd = vm.runner.command_preview();
+        let qemu_cmd = vm.runner.command_preview(&vm.config);
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)

@@ -9,7 +9,7 @@ use crate::tui::network_manager::NetworkManagerModal;
 use crate::tui::port_forward::PortForwardModal;
 use crate::tui::storage_manager::StorageManagerModal;
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 
@@ -33,24 +33,19 @@ pub struct VmState {
     pub controller: Option<VmController>,
     pub serial: SerialConsole,
     pub status: String,
-    pub nic_links: HashMap<String, bool>,
+    /// NIC ids (`nicN`) whose link was set down via QMP; absent means up.
+    pub nic_down: HashSet<String>,
 }
 
 impl VmState {
     pub fn new(config: MachineConfig, paths: &AppPaths) -> Self {
-        let runner = QemuRunner::new(config.clone(), paths);
-        let mut nic_links = HashMap::new();
-        for (i, _) in config.networks.iter().enumerate() {
-            nic_links.insert(format!("nic{}", i), true);
-        }
-
         Self {
+            runner: QemuRunner::new(&config.name, paths),
             config,
-            runner,
             controller: None,
             serial: SerialConsole::new(),
             status: "STOPPED".to_string(),
-            nic_links,
+            nic_down: HashSet::new(),
         }
     }
 
@@ -288,6 +283,20 @@ impl App {
     }
 
     pub async fn submit_create_vm(&mut self) {
+        if let crate::tui::create_vm::WizardMode::Edit { original_name } = &self.create_form.mode {
+            let running = self
+                .vms
+                .iter_mut()
+                .find(|v| &v.config.name == original_name)
+                .is_some_and(|v| v.runner.is_running());
+            if running {
+                self.create_form.error_message = Some(format!(
+                    "VM '{}' was started meanwhile. Stop it before saving changes.",
+                    original_name
+                ));
+                return;
+            }
+        }
         match self.create_form.execute_creation(&self.paths).await {
             Ok(config) => {
                 let name = config.name.clone();
@@ -299,10 +308,15 @@ impl App {
                         self.status_message = Some(format!("Created VM '{}' successfully.", name));
                     }
                     crate::tui::create_vm::WizardMode::Edit { original_name } => {
-                        let orig = original_name.clone();
-                        if let Some(vm) = self.vms.iter_mut().find(|v| v.config.name == orig) {
-                            vm.config = config.clone();
-                            vm.runner = QemuRunner::new(config, &self.paths);
+                        if let Some(vm) =
+                            self.vms.iter_mut().find(|v| &v.config.name == original_name)
+                        {
+                            if vm.config.name != config.name {
+                                // Runtime paths derive from the name. The VM is stopped
+                                // (checked before saving), so no process handles are lost.
+                                vm.runner = QemuRunner::new(&config.name, &self.paths);
+                            }
+                            vm.config = config;
                         }
                         self.status_message = Some(format!("Updated VM '{}' successfully.", name));
                     }
@@ -315,24 +329,32 @@ impl App {
         }
     }
 
+    /// Re-read configs from disk, updating VMs in place so running processes,
+    /// QMP connections and serial history survive.
     pub fn reload_configs(&mut self) -> Result<()> {
-        let configs = MachineConfig::load_all_from_dir(&self.paths.config_dir)?;
-        let mut new_vms = Vec::new();
-        for config in configs {
-            if let Some(existing) = self.vms.iter_mut().find(|v| v.config.name == config.name) {
-                existing.config = config;
-                new_vms.push(std::mem::replace(
-                    existing,
-                    VmState::new(existing.config.clone(), &self.paths),
-                ));
-            } else {
-                new_vms.push(VmState::new(config, &self.paths));
+        let mut configs = MachineConfig::load_all_from_dir(&self.paths.config_dir)?;
+        let selected = self.vms.get(self.selected_index).map(|v| v.config.name.clone());
+
+        // Keep VMs that still have a config, or whose process is still running
+        // (dropping those would orphan QEMU).
+        self.vms.retain_mut(|vm| {
+            match configs.iter().position(|c| c.name == vm.config.name) {
+                Some(i) => {
+                    vm.config = configs.swap_remove(i);
+                    true
+                }
+                None => vm.runner.is_running(),
             }
-        }
-        self.vms = new_vms;
-        if self.selected_index >= self.vms.len() && !self.vms.is_empty() {
-            self.selected_index = self.vms.len() - 1;
-        }
+        });
+        let paths = &self.paths;
+        self.vms
+            .extend(configs.into_iter().map(|c| VmState::new(c, paths)));
+        self.vms.sort_by(|a, b| a.config.name.cmp(&b.config.name));
+
+        self.selected_index = selected
+            .and_then(|n| self.vms.iter().position(|v| v.config.name == n))
+            .unwrap_or(0)
+            .min(self.vms.len().saturating_sub(1));
         self.status_message = Some("Configs reloaded.".to_string());
         Ok(())
     }
@@ -355,7 +377,7 @@ impl App {
             }
 
             tracing::info!(vm = %name, "User requested VM start");
-            match vm.runner.start().await {
+            match vm.runner.start(&vm.config).await {
                 Ok(_) => {
                     self.status_message = Some(format!("Starting VM '{}'...", name));
                     // QMP and serial attach happens in the next tick.
@@ -436,7 +458,7 @@ impl App {
             return;
         };
         let nic_id = format!("nic{}", nic_idx);
-        let up = !*vm.nic_links.get(&nic_id).unwrap_or(&true);
+        let up = vm.nic_down.contains(&nic_id);
         self.send_selected(VmCmd::SetLink { name: nic_id, up }, "toggle NIC link");
     }
 
@@ -444,7 +466,7 @@ impl App {
         if let Some(vm) = self.selected_vm() {
             let name = vm.config.name.clone();
             tracing::info!(vm = %name, "User requested SPICE launch");
-            match vm.runner.launch_spice_client() {
+            match vm.runner.launch_spice_client(&vm.config) {
                 Ok(_) => {
                     self.status_message = Some(format!("Launched SPICE viewer for '{}'.", name));
                 }
@@ -478,7 +500,11 @@ impl App {
             (VmCmd::SetLink { name: nic, up }, Ok(_)) => {
                 let mut warning = "";
                 if let Some(vm) = self.vms.iter_mut().find(|v| v.config.name == name) {
-                    vm.nic_links.insert(nic.clone(), *up);
+                    if *up {
+                        vm.nic_down.remove(nic);
+                    } else {
+                        vm.nic_down.insert(nic.clone());
+                    }
                     // Warn if taking down the primary NIC while port forwards are configured
                     if !*up && nic == "nic0" && !vm.config.port_forwards.is_empty() {
                         warning = " [⚠ Taking down primary NIC disconnects active port forwards!]";

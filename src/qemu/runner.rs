@@ -12,7 +12,8 @@ use tokio::process::{Child, Command};
 use tokio::time::sleep;
 
 pub struct QemuRunner {
-    pub config: MachineConfig,
+    /// VM name; all runtime paths below derive from it.
+    pub name: String,
     pub qmp_socket: PathBuf,
     pub serial_socket: PathBuf,
     pub vars_path: PathBuf,
@@ -26,21 +27,15 @@ pub struct QemuRunner {
 }
 
 impl QemuRunner {
-    pub fn new(config: MachineConfig, paths: &AppPaths) -> Self {
-        let qmp_socket = paths.qmp_socket_path(&config.name);
-        let serial_socket = paths.serial_socket_path(&config.name);
-        let vars_path = paths.vars_path(&config.name);
-        let pid_file = paths.pid_file_path(&config.name);
-        let tpm_socket = paths.tpm_socket_path(&config.name);
-        let tpm_dir = paths.tpm_dir(&config.name);
+    pub fn new(name: &str, paths: &AppPaths) -> Self {
         Self {
-            config,
-            qmp_socket,
-            serial_socket,
-            vars_path,
-            pid_file,
-            tpm_socket,
-            tpm_dir,
+            name: name.to_string(),
+            qmp_socket: paths.qmp_socket_path(name),
+            serial_socket: paths.serial_socket_path(name),
+            vars_path: paths.vars_path(name),
+            pid_file: paths.pid_file_path(name),
+            tpm_socket: paths.tpm_socket_path(name),
+            tpm_dir: paths.tpm_dir(name),
             child: None,
             swtpm_child: None,
             last_error: Arc::new(Mutex::new(None)),
@@ -48,13 +43,13 @@ impl QemuRunner {
         }
     }
 
-    pub fn command_preview(&self) -> String {
+    pub fn command_preview(&self, config: &MachineConfig) -> String {
         let lock = self.last_command.lock().unwrap();
         if let Some(cmd) = &*lock {
             cmd.clone()
         } else {
             let cmd_spec = build_qemu_command(
-                &self.config,
+                config,
                 &self.qmp_socket,
                 &self.serial_socket,
                 &self.vars_path,
@@ -85,17 +80,19 @@ impl QemuRunner {
                 Ok(Some(status)) => {
                     let err = self.last_error.lock().unwrap().clone();
                     tracing::info!(
-                        vm = %self.config.name,
+                        vm = %self.name,
                         ?status,
                         last_error = ?err,
                         "QEMU process exited"
                     );
                     self.child = None;
+                    // Preview should reflect the config again, not the last launch.
+                    *self.last_command.lock().unwrap() = None;
                     let _ = fs::remove_file(&self.pid_file);
                     false
                 }
                 Err(e) => {
-                    tracing::warn!(vm = %self.config.name, error = %e, "Failed to wait on QEMU child");
+                    tracing::warn!(vm = %self.name, error = %e, "Failed to wait on QEMU child");
                     self.child = None;
                     false
                 }
@@ -113,10 +110,10 @@ impl QemuRunner {
         }
     }
 
-    pub async fn start(&mut self) -> Result<(), QemuError> {
+    pub async fn start(&mut self, config: &MachineConfig) -> Result<(), QemuError> {
         if self.is_running() {
             tracing::info!(
-                vm = %self.config.name,
+                vm = %self.name,
                 "VM is already running. Attaching to existing instance."
             );
             return Ok(());
@@ -129,7 +126,7 @@ impl QemuRunner {
         let _ = fs::remove_file(&self.serial_socket);
         let _ = fs::remove_file(&self.pid_file);
 
-        if self.config.tpm_enabled {
+        if config.tpm_enabled {
             let _ = fs::create_dir_all(&self.tpm_dir);
             let _ = fs::remove_file(&self.tpm_socket);
             let mut swtpm_cmd = Command::new("swtpm");
@@ -150,18 +147,18 @@ impl QemuRunner {
             }
         }
 
-        if self.config.firmware != crate::config::Firmware::Bios
+        if config.firmware != crate::config::Firmware::Bios
             && crate::qemu::builder::find_uefi_firmware(
-                self.config.firmware == crate::config::Firmware::UefiSecureBoot,
+                config.firmware == crate::config::Firmware::UefiSecureBoot,
             )
             .is_none()
             && crate::qemu::builder::find_single_uefi_rom().is_none()
         {
             let err_msg = format!(
                 "UEFI firmware (OVMF) was not found on host.\nPlease install 'qemu-ovmf-x86_64' (openSUSE: sudo zypper in qemu-ovmf-x86_64) or 'ovmf' (Ubuntu/Debian: sudo apt install ovmf), or switch VM '{}' to BIOS in Edit mode ('e').",
-                self.config.name
+                self.name
             );
-            tracing::error!(vm = %self.config.name, "{}", err_msg);
+            tracing::error!(vm = %self.name, "{}", err_msg);
             *self.last_error.lock().unwrap() = Some(err_msg.clone());
             return Err(QemuError::SpawnFailed {
                 program: "qemu-system-x86_64".to_string(),
@@ -170,7 +167,7 @@ impl QemuRunner {
         }
 
         let cmd_spec = build_qemu_command(
-            &self.config,
+            config,
             &self.qmp_socket,
             &self.serial_socket,
             &self.vars_path,
@@ -181,9 +178,9 @@ impl QemuRunner {
         *self.last_command.lock().unwrap() = Some(full_cmd.clone());
 
         tracing::info!(
-            vm = %self.config.name,
+            vm = %self.name,
             "Launching QEMU for VM '{}': {}",
-            self.config.name,
+            self.name,
             full_cmd
         );
 
@@ -211,9 +208,9 @@ impl QemuRunner {
                 }
                 let trimmed_err = err_msg.trim().to_string();
                 tracing::error!(
-                    vm = %self.config.name,
+                    vm = %self.name,
                     "QEMU failed for VM '{}' (exit status: {}):\nError: {}\nCommand: {}",
-                    self.config.name,
+                    self.name,
                     status,
                     trimmed_err,
                     full_cmd
@@ -228,7 +225,7 @@ impl QemuRunner {
             Ok(None) => {
                 // Background reader for any subsequent stderr outputs
                 let last_err_clone = Arc::clone(&self.last_error);
-                let vm_name = self.config.name.clone();
+                let vm_name = self.name.clone();
                 if let Some(err_pipe) = stderr {
                     tokio::spawn(async move {
                         let mut lines = BufReader::new(err_pipe).lines();
@@ -242,7 +239,7 @@ impl QemuRunner {
                 Ok(())
             }
             Err(e) => {
-                tracing::error!(vm = %self.config.name, error = %e, "Failed checking initial child status");
+                tracing::error!(vm = %self.name, error = %e, "Failed checking initial child status");
                 self.child = Some(child);
                 Ok(())
             }
@@ -251,11 +248,11 @@ impl QemuRunner {
 
     pub async fn force_kill(&mut self) {
         if let Some(mut child) = self.child.take() {
-            tracing::info!(vm = %self.config.name, "Force-killing owned child QEMU process");
+            tracing::info!(vm = %self.name, "Force-killing owned child QEMU process");
             let _ = child.kill().await;
             let _ = child.wait().await;
         } else if let Some(pid) = self.read_pid() {
-            tracing::info!(vm = %self.config.name, pid, "Killing externally running QEMU process");
+            tracing::info!(vm = %self.name, pid, "Killing externally running QEMU process");
             let _ = std::process::Command::new("kill")
                 .args(["-9", &pid.to_string()])
                 .status();
@@ -263,20 +260,21 @@ impl QemuRunner {
         if let Some(mut swtpm) = self.swtpm_child.take() {
             let _ = swtpm.kill().await;
         }
+        *self.last_command.lock().unwrap() = None;
         let _ = fs::remove_file(&self.tpm_socket);
         let _ = fs::remove_file(&self.pid_file);
         let _ = fs::remove_file(&self.qmp_socket);
         let _ = fs::remove_file(&self.serial_socket);
     }
 
-    pub fn launch_spice_client(&self) -> Result<(), QemuError> {
-        let spice = match &self.config.spice {
+    pub fn launch_spice_client(&self, config: &MachineConfig) -> Result<(), QemuError> {
+        let spice = match &config.spice {
             Some(s) if s.enabled => s,
             _ => return Err(QemuError::SpiceNotEnabled),
         };
 
         let url = format!("spice://127.0.0.1:{}", spice.port);
-        tracing::info!(vm = %self.config.name, %url, "Attempting to launch SPICE client");
+        tracing::info!(vm = %self.name, %url, "Attempting to launch SPICE client");
 
         let candidates = [
             ("remote-viewer", vec![url.clone()]),
@@ -302,7 +300,7 @@ impl QemuRunner {
             {
                 Ok(_) => {
                     tracing::info!(
-                        vm = %self.config.name,
+                        vm = %self.name,
                         viewer = cmd,
                         "Launched SPICE viewer"
                     );
@@ -318,5 +316,24 @@ impl QemuRunner {
         }
 
         Err(QemuError::NoSpiceClientFound { url })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_command_preview_follows_passed_config() {
+        let paths = AppPaths {
+            config_dir: "/tmp/cfg".into(),
+            runtime_dir: "/tmp/run".into(),
+            disks_dir: "/tmp/disks".into(),
+        };
+        let runner = QemuRunner::new("vm", &paths);
+        let mut cfg: MachineConfig = serde_json::from_str(r#"{"name":"vm"}"#).unwrap();
+        assert!(runner.command_preview(&cfg).contains("-m 2048M"));
+        cfg.memory_mib = 4096;
+        assert!(runner.command_preview(&cfg).contains("-m 4096M"));
     }
 }

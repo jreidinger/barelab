@@ -668,6 +668,18 @@ impl CreateVmForm {
         config.save_to_file(&target_config_path)?;
         if let WizardMode::Edit { original_name } = &self.mode {
             if original_name != name {
+                // Carry per-VM runtime state (UEFI NVRAM, TPM) over to the new name.
+                // Best effort: on failure the files stay under the old name.
+                for (from, to) in [
+                    (paths.vars_path(original_name), paths.vars_path(name)),
+                    (paths.tpm_dir(original_name), paths.tpm_dir(name)),
+                ] {
+                    if from.exists() && !to.exists() {
+                        if let Err(e) = fs::rename(&from, &to) {
+                            tracing::warn!(from = %from.display(), to = %to.display(), error = %e, "Failed to migrate VM state on rename");
+                        }
+                    }
+                }
                 let old_path = paths.config_dir.join(format!("{}.json", original_name));
                 if let Err(e) = fs::remove_file(&old_path) {
                     tracing::warn!(path = %old_path.display(), error = %e, "Failed to remove old config after rename");

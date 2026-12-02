@@ -7,6 +7,7 @@ pub mod port_forward;
 pub mod storage_manager;
 pub mod theme;
 pub mod ui;
+pub mod views;
 
 pub use app::App;
 pub use event::handle_key_event;

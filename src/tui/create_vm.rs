@@ -360,11 +360,10 @@ impl CreateVmForm {
 
     pub fn uefi_missing_warning(&self) -> Option<String> {
         if self.firmware != Firmware::Bios
-            && crate::qemu::builder::find_uefi_firmware(
+            && crate::qemu::firmware::find_uefi_firmware(
                 self.firmware == Firmware::UefiSecureBoot,
             )
             .is_none()
-            && crate::qemu::builder::find_single_uefi_rom().is_none()
         {
             Some("⚠ OVMF missing on host (install 'qemu-ovmf-x86_64' or use BIOS)".to_string())
         } else {
@@ -559,6 +558,35 @@ impl CreateVmForm {
             }
         }
 
+        let spice = if self.spice_enabled {
+            Some(SpiceConfig {
+                enabled: true,
+                port: self.spice_port,
+            })
+        } else {
+            None
+        };
+
+        let config = MachineConfig {
+            name: name.to_string(),
+            arch: "x86_64".to_string(),
+            firmware: self.firmware.clone(),
+            vcpu,
+            memory_mib,
+            boot_order: Some("dcn".to_string()),
+            drives: self.drives.clone(),
+            networks: self.networks.clone(),
+            port_forwards: self.port_forwards.clone(),
+            spice,
+            tpm_enabled: self.tpm_enabled,
+            ipmi_bmc: self.ipmi_bmc,
+            watchdog: self.watchdog,
+        };
+        // Same checks as for hand-edited JSON, before any disk or file is touched.
+        config
+            .validate()
+            .map_err(|e| VmCreationError::Validation(e.to_string()))?;
+
         // Pre-flight: decide every disk action before touching anything.
         let plans: Vec<_> = self
             .drives
@@ -637,31 +665,6 @@ impl CreateVmForm {
                 });
             }
         }
-
-        let spice = if self.spice_enabled {
-            Some(SpiceConfig {
-                enabled: true,
-                port: self.spice_port,
-            })
-        } else {
-            None
-        };
-
-        let config = MachineConfig {
-            name: name.to_string(),
-            arch: "x86_64".to_string(),
-            firmware: self.firmware.clone(),
-            vcpu,
-            memory_mib,
-            boot_order: Some("dcn".to_string()),
-            drives: self.drives.clone(),
-            networks: self.networks.clone(),
-            port_forwards: self.port_forwards.clone(),
-            spice,
-            tpm_enabled: self.tpm_enabled,
-            ipmi_bmc: self.ipmi_bmc,
-            watchdog: self.watchdog,
-        };
 
         // Write the new config first; only then drop the old file on rename, so a
         // failure anywhere above leaves the original config intact.
@@ -754,6 +757,7 @@ mod tests {
         let paths = AppPaths {
             config_dir: PathBuf::from("/tmp/barelab-test-conf"),
             runtime_dir: PathBuf::from("/tmp/barelab-test-run"),
+            state_dir: PathBuf::from("/tmp/barelab-test-state"),
             disks_dir: PathBuf::from("/tmp/barelab-test-disks"),
         };
         let mut form = CreateVmForm::new(&paths.disks_dir, &[]);
@@ -815,23 +819,23 @@ mod tests {
         };
 
         // Shared disk write conflict detected
-        let warn = form.disk_write_conflict_warning(&[other_vm.clone()]);
+        let warn = form.disk_write_conflict_warning(std::slice::from_ref(&other_vm));
         assert!(warn.is_some());
         assert!(warn.unwrap().contains("other-vm"));
 
         // If overlay is enabled, conflict warning is suppressed
         form.drives[0].overlay = true;
         assert!(form
-            .disk_write_conflict_warning(&[other_vm.clone()])
+            .disk_write_conflict_warning(std::slice::from_ref(&other_vm))
             .is_none());
 
         // Port conflict detected (host 2222)
-        let port_warn = form.port_conflict_warning(&[other_vm.clone()]);
+        let port_warn = form.port_conflict_warning(std::slice::from_ref(&other_vm));
         assert!(port_warn.is_some());
 
         // SPICE port allocation & conflict
         form.spice_port = 5900;
-        let spice_warn = form.spice_conflict_warning(&[other_vm.clone()]);
+        let spice_warn = form.spice_conflict_warning(std::slice::from_ref(&other_vm));
         assert!(spice_warn.is_some());
 
         // Next port allocation skips 5900
@@ -868,5 +872,42 @@ mod tests {
             plan_disk_action(Some(20), Some(100 * GIB)),
             DiskAction::Shrink { current_gib: 100, requested_gib: 20 }
         );
+    }
+
+    #[tokio::test]
+    async fn test_edit_rename_moves_config_and_state() {
+        let root = std::env::temp_dir().join(format!("barelab-rename-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = AppPaths {
+            config_dir: root.join("cfg"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        paths.ensure_dirs().unwrap();
+
+        // Existing raw disk with no requested size: plan is Keep, so no qemu-img needed.
+        let disk = paths.disks_dir.join("old.img");
+        fs::write(&disk, b"x").unwrap();
+        let old: MachineConfig = serde_json::from_str(&format!(
+            r#"{{"name":"old","drives":[{{"path":"{}"}}]}}"#,
+            disk.display()
+        ))
+        .unwrap();
+        old.save_to_file(paths.config_dir.join("old.json")).unwrap();
+        fs::write(paths.vars_path("old"), b"nvram").unwrap();
+        fs::create_dir_all(paths.tpm_dir("old")).unwrap();
+
+        let mut form = CreateVmForm::from_config(&old);
+        form.name = "new".to_string();
+        let cfg = form.execute_creation(&paths).await.unwrap();
+
+        assert_eq!(cfg.name, "new");
+        assert!(paths.config_dir.join("new.json").exists());
+        assert!(!paths.config_dir.join("old.json").exists());
+        assert_eq!(fs::read(paths.vars_path("new")).unwrap(), b"nvram");
+        assert!(paths.tpm_dir("new").is_dir());
+        assert!(!paths.vars_path("old").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

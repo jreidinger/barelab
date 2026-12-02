@@ -1,135 +1,11 @@
 use crate::config::{DriveBus, DriveMedia, Firmware, MachineConfig};
+use crate::qemu::firmware::UefiFirmware;
 use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct QemuCommand {
     pub program: String,
     pub args: Vec<String>,
-}
-
-pub struct OvmfPair {
-    pub code: &'static str,
-    pub vars: &'static str,
-}
-
-pub fn find_uefi_firmware(secure_boot: bool) -> Option<(&'static str, &'static str)> {
-    let secboot_pairs = [
-        // openSUSE / SLES SMM with Microsoft keys (recommended for modern Secure Boot)
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-smm-ms-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-smm-ms-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-smm-ms-4m-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-smm-ms-4m-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-ms-4m-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-ms-4m-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-ms-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-ms-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-smm-opensuse-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-smm-opensuse-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-opensuse-4m-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-opensuse-4m-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-opensuse-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-opensuse-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-secboot-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-secboot-vars.bin",
-        },
-        // Debian / Ubuntu
-        OvmfPair {
-            code: "/usr/share/OVMF/OVMF_CODE.secboot.fd",
-            vars: "/usr/share/OVMF/OVMF_VARS.secboot.fd",
-        },
-        OvmfPair {
-            code: "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd",
-            vars: "/usr/share/OVMF/OVMF_VARS_4M.secboot.fd",
-        },
-        // Fedora / RHEL
-        OvmfPair {
-            code: "/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd",
-            vars: "/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd",
-        },
-    ];
-
-    let standard_pairs = [
-        // openSUSE 4M / SMM / Standard
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-4m-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-4m-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-smm-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-smm-vars.bin",
-        },
-        OvmfPair {
-            code: "/usr/share/qemu/ovmf-x86_64-code.bin",
-            vars: "/usr/share/qemu/ovmf-x86_64-vars.bin",
-        },
-        // Debian / Ubuntu
-        OvmfPair {
-            code: "/usr/share/OVMF/OVMF_CODE.fd",
-            vars: "/usr/share/OVMF/OVMF_VARS.fd",
-        },
-        OvmfPair {
-            code: "/usr/share/OVMF/OVMF_CODE_4M.fd",
-            vars: "/usr/share/OVMF/OVMF_VARS_4M.fd",
-        },
-        // Fedora / RHEL
-        OvmfPair {
-            code: "/usr/share/edk2/ovmf/OVMF_CODE.fd",
-            vars: "/usr/share/edk2/ovmf/OVMF_VARS.fd",
-        },
-        // Arch Linux
-        OvmfPair {
-            code: "/usr/share/edk2-ovmf/x64/OVMF_CODE.fd",
-            vars: "/usr/share/edk2-ovmf/x64/OVMF_VARS.fd",
-        },
-    ];
-
-    if secure_boot {
-        secboot_pairs
-            .iter()
-            .find(|p| Path::new(p.code).exists() && Path::new(p.vars).exists())
-            .or_else(|| {
-                standard_pairs
-                    .iter()
-                    .find(|p| Path::new(p.code).exists() && Path::new(p.vars).exists())
-            })
-            .map(|p| (p.code, p.vars))
-    } else {
-        standard_pairs
-            .iter()
-            .find(|p| Path::new(p.code).exists() && Path::new(p.vars).exists())
-            .or_else(|| {
-                secboot_pairs
-                    .iter()
-                    .find(|p| Path::new(p.code).exists() && Path::new(p.vars).exists())
-            })
-            .map(|p| (p.code, p.vars))
-    }
-}
-
-pub fn find_single_uefi_rom() -> Option<&'static str> {
-    let single_roms = [
-        "/usr/share/qemu/ovmf-x86_64-4m.bin",
-        "/usr/share/qemu/ovmf-x86_64-ms.bin",
-        "/usr/share/qemu/ovmf-x86_64.bin",
-        "/usr/share/ovmf/OVMF.fd",
-        "/usr/share/ovmf/x64/OVMF.fd",
-    ];
-    single_roms.into_iter().find(|p| Path::new(p).exists())
 }
 
 /// Escape a value for QEMU's comma-separated option syntax (`,` -> `,,`), so
@@ -150,6 +26,7 @@ pub fn build_qemu_command(
     vars_path: &Path,
     pid_file_path: &Path,
     tpm_socket_path: &Path,
+    uefi: Option<&UefiFirmware>,
 ) -> QemuCommand {
     let program = format!("qemu-system-{}", config.arch);
     let mut args: Vec<String> = vec![
@@ -159,14 +36,16 @@ pub fn build_qemu_command(
         pid_file_path.display().to_string(),
     ];
 
-    if config.firmware == Firmware::UefiSecureBoot {
-        args.push("-machine".to_string());
-        args.push("q35,smm=on".to_string());
+    // Every VM uses q35: it's what the UEFI firmware descriptors target, it has
+    // built-in AHCI/LPC for SATA/IDE/ISA devices, and SeaBIOS boots it fine.
+    // Secure Boot firmware built with SMM also needs a secure pflash.
+    let uefi = uefi.filter(|_| config.firmware != Firmware::Bios);
+    let smm = uefi.is_some_and(|fw| fw.requires_smm);
+    args.push("-machine".to_string());
+    args.push(if smm { "q35,smm=on" } else { "q35" }.to_string());
+    if smm {
         args.push("-global".to_string());
         args.push("driver=cfi.pflash01,property=secure,value=on".to_string());
-    } else if config.firmware == Firmware::Uefi {
-        args.push("-machine".to_string());
-        args.push("q35".to_string());
     }
 
     args.push("-m".to_string());
@@ -175,40 +54,34 @@ pub fn build_qemu_command(
     args.push("-smp".to_string());
     args.push(config.vcpu.to_string());
 
-    // Acceleration: try KVM first, fallback gracefully to TCG
+    // Acceleration: try KVM first, fall back to TCG. `max` exposes every CPU
+    // feature the active accelerator supports (host passthrough under KVM) instead
+    // of the ancient default `qemu64` model.
     args.push("-accel".to_string());
     args.push("kvm".to_string());
     args.push("-accel".to_string());
     args.push("tcg".to_string());
+    args.push("-cpu".to_string());
+    args.push("max".to_string());
 
-    // Firmware
-    if config.firmware == Firmware::Uefi || config.firmware == Firmware::UefiSecureBoot {
-        let is_secboot = config.firmware == Firmware::UefiSecureBoot;
-        if let Some((code_file, vars_template)) = find_uefi_firmware(is_secboot) {
-            if !vars_path.exists() {
-                if let Some(parent) = vars_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::copy(vars_template, vars_path);
-            }
+    // UEFI firmware: read-only code + per-VM NVRAM (provisioned by the runner).
+    if let Some(fw) = uefi {
+        args.push("-drive".to_string());
+        args.push(format!(
+            "if=pflash,format=raw,unit=0,readonly=on,file.locking=off,file={}",
+            escape_qemu_path(&fw.code)
+        ));
 
-            args.push("-drive".to_string());
-            args.push(format!(
-                "if=pflash,format=raw,unit=0,readonly=on,file.locking=off,file={}",
-                code_file
-            ));
-
-            let has_overlay = config.drives.iter().any(|d| d.overlay);
-            let mut vars_spec = format!("if=pflash,format=raw,unit=1,file={}", escape_qemu_path(vars_path));
-            if has_overlay {
-                vars_spec.push_str(",snapshot=on");
-            }
-            args.push("-drive".to_string());
-            args.push(vars_spec);
-        } else if let Some(single) = find_single_uefi_rom() {
-            args.push("-bios".to_string());
-            args.push(single.to_string());
+        let has_overlay = config.drives.iter().any(|d| d.overlay);
+        let mut vars_spec = format!(
+            "if=pflash,format=raw,unit=1,file={}",
+            escape_qemu_path(vars_path)
+        );
+        if has_overlay {
+            vars_spec.push_str(",snapshot=on");
         }
+        args.push("-drive".to_string());
+        args.push(vars_spec);
     }
 
     // QMP socket
@@ -310,7 +183,9 @@ pub fn build_qemu_command(
                     // Isolated network via socket multicast or local hubport
                     args.push("-netdev".to_string());
                     args.push(format!(
-                        "socket,id={},mcast=230.0.0.1:{}",
+                        // localaddr keeps the multicast LAN on loopback, so lab
+                        // traffic never leaks onto the host's physical network.
+                        "socket,id={},mcast=230.0.0.1:{},localaddr=127.0.0.1",
                         netdev_id,
                         1234 + i
                     ));
@@ -603,7 +478,7 @@ mod tests {
         let vars = PathBuf::from("/run/test.vars.fd");
         let pid = PathBuf::from("/run/test.pid");
         let tpm = PathBuf::from("/run/test.tpm.sock");
-        let cmd = build_qemu_command(&config, &qmp, &serial, &vars, &pid, &tpm);
+        let cmd = build_qemu_command(&config, &qmp, &serial, &vars, &pid, &tpm, None);
 
         assert_eq!(cmd.program, "qemu-system-x86_64");
         assert!(cmd.args.contains(&"-pidfile".to_string()));
@@ -678,7 +553,7 @@ mod tests {
         let vars = PathBuf::from("/run/mp.vars.fd");
         let pid = PathBuf::from("/run/mp.pid");
         let tpm = PathBuf::from("/run/mp.tpm.sock");
-        let cmd = build_qemu_command(&config, &qmp, &serial, &vars, &pid, &tpm);
+        let cmd = build_qemu_command(&config, &qmp, &serial, &vars, &pid, &tpm, None);
 
         assert!(cmd.args.contains(&"-machine".to_string()));
         assert!(cmd.args.contains(&"q35".to_string()));
@@ -721,7 +596,7 @@ mod tests {
         let vars = PathBuf::from("/run/dmp.vars.fd");
         let pid = PathBuf::from("/run/dmp.pid");
         let tpm = PathBuf::from("/run/dmp.tpm.sock");
-        let cmd = build_qemu_command(&config, &qmp, &serial, &vars, &pid, &tpm);
+        let cmd = build_qemu_command(&config, &qmp, &serial, &vars, &pid, &tpm, None);
 
         // Verify quad controller paths with share-rw=on
         assert!(cmd.args.contains(&"virtio-scsi-pci,id=scsi0".to_string()));
@@ -765,10 +640,17 @@ mod tests {
         let vars = PathBuf::from("/run/dl.vars.fd");
         let pid = PathBuf::from("/run/dl.pid");
         let tpm = PathBuf::from("/run/dl.tpm.sock");
-        let cmd = build_qemu_command(&config, &qmp, &serial, &vars, &pid, &tpm);
+        let fw = UefiFirmware {
+            code: PathBuf::from("/fw/code.bin"),
+            vars_template: PathBuf::from("/fw/vars.bin"),
+            requires_smm: true,
+        };
+        let cmd = build_qemu_command(&config, &qmp, &serial, &vars, &pid, &tpm, Some(&fw));
 
-        // Verify Secure Boot SMM & flash property
+        // Verify Secure Boot SMM & flash property, firmware from the descriptor
         assert!(cmd.args.contains(&"q35,smm=on".to_string()));
+        assert!(cmd.args.iter().any(|a| a.contains("unit=0,readonly=on") && a.ends_with("file=/fw/code.bin")));
+        assert!(cmd.args.iter().any(|a| a.contains("unit=1") && a.ends_with("file=/run/dl.vars.fd")));
         assert!(cmd.args.contains(&"driver=cfi.pflash01,property=secure,value=on".to_string()));
 
         // Verify TAP interface
@@ -802,6 +684,7 @@ mod tests {
             Path::new("/tmp/v.fd"),
             Path::new("/tmp/p.pid"),
             Path::new("/tmp/t.sock"),
+            None,
         );
         let joined = cmd.args.join("\n");
         assert!(joined.contains("file=/tmp/a,,file=/etc/passwd.qcow2,if=none"));

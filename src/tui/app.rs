@@ -1,7 +1,7 @@
 use crate::config::MachineConfig;
 use crate::paths::AppPaths;
 use crate::qemu::QemuRunner;
-use crate::qmp::controller::{CmdOutcome, QmpState, VmCmd, VmController};
+use crate::qmp::controller::{CmdOutcome, QmpState, RunState, VmCmd, VmController};
 use crate::serial::SerialConsole;
 use crate::tui::create_vm::CreateVmForm;
 use crate::tui::file_browser::{BrowserTarget, FileBrowser};
@@ -27,12 +27,38 @@ pub enum ActiveView {
     CommandInspect,
 }
 
+/// What the dashboard shows for a VM. Derived each tick from the process state
+/// and the QMP controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VmStatus {
+    Stopped,
+    /// QEMU exited or failed to start; carries the last stderr line / error.
+    Failed(String),
+    /// Process is up but QMP isn't connected yet.
+    Starting,
+    /// Process is up but QMP has been unreachable for a while.
+    NoQmp,
+    Qemu(RunState),
+}
+
+impl std::fmt::Display for VmStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VmStatus::Stopped => f.write_str("STOPPED"),
+            VmStatus::Failed(err) => write!(f, "FAILED ({})", err),
+            VmStatus::Starting => f.write_str("STARTING"),
+            VmStatus::NoQmp => f.write_str("RUNNING (No QMP)"),
+            VmStatus::Qemu(run) => f.write_str(&run.label()),
+        }
+    }
+}
+
 pub struct VmState {
     pub config: MachineConfig,
     pub runner: QemuRunner,
     pub controller: Option<VmController>,
     pub serial: SerialConsole,
-    pub status: String,
+    pub status: VmStatus,
     /// NIC ids (`nicN`) whose link was set down via QMP; absent means up.
     pub nic_down: HashSet<String>,
 }
@@ -44,7 +70,7 @@ impl VmState {
             config,
             controller: None,
             serial: SerialConsole::new(),
-            status: "STOPPED".to_string(),
+            status: VmStatus::Stopped,
             nic_down: HashSet::new(),
         }
     }
@@ -56,8 +82,8 @@ impl VmState {
             self.controller = None; // drop aborts the task
             let last_err = self.runner.last_error.lock().unwrap().clone();
             self.status = match last_err {
-                Some(err) => format!("FAILED ({})", err),
-                None => "STOPPED".to_string(),
+                Some(err) => VmStatus::Failed(err),
+                None => VmStatus::Stopped,
             };
             return;
         }
@@ -70,15 +96,27 @@ impl VmState {
             )
         });
         self.status = match controller.state() {
-            QmpState::Connecting => "STARTING".to_string(),
-            QmpState::Connected(run) => run.label(),
-            QmpState::Lost => "RUNNING (No QMP)".to_string(),
+            QmpState::Connecting => VmStatus::Starting,
+            QmpState::Connected(run) => VmStatus::Qemu(run),
+            QmpState::Lost => VmStatus::NoQmp,
         };
 
         // (Re)attach the serial console whenever it isn't running; no-op if active.
         if !self.serial.is_active() && self.runner.serial_socket.exists() {
             self.serial.spawn_connect(self.runner.serial_socket.clone());
         }
+    }
+}
+
+fn load_warning(warnings: &[String]) -> Option<String> {
+    match warnings {
+        [] => None,
+        [one] => Some(format!("⚠ Skipped config: {}", one)),
+        many => Some(format!(
+            "⚠ Skipped {} configs (see journal). First: {}",
+            many.len(),
+            many[0]
+        )),
     }
 }
 
@@ -105,13 +143,15 @@ pub struct App {
 
 impl App {
     pub fn new(paths: AppPaths, host_info: crate::host_info::HostInfoRx) -> Result<Self> {
-        let configs = MachineConfig::load_all_from_dir(&paths.config_dir)?;
+        let (configs, warnings) = MachineConfig::load_all_from_dir(&paths.config_dir)?;
         let mut vms = Vec::new();
         for config in configs {
             vms.push(VmState::new(config, &paths));
         }
 
-        let status_message = if vms.is_empty() {
+        let status_message = if let Some(msg) = load_warning(&warnings) {
+            Some(msg)
+        } else if vms.is_empty() {
             Some(format!(
                 "No machines found in {}. Press 'c' to create a new VM.",
                 paths.config_dir.display()
@@ -332,7 +372,7 @@ impl App {
     /// Re-read configs from disk, updating VMs in place so running processes,
     /// QMP connections and serial history survive.
     pub fn reload_configs(&mut self) -> Result<()> {
-        let mut configs = MachineConfig::load_all_from_dir(&self.paths.config_dir)?;
+        let (mut configs, warnings) = MachineConfig::load_all_from_dir(&self.paths.config_dir)?;
         let selected = self.vms.get(self.selected_index).map(|v| v.config.name.clone());
 
         // Keep VMs that still have a config, or whose process is still running
@@ -355,7 +395,8 @@ impl App {
             .and_then(|n| self.vms.iter().position(|v| v.config.name == n))
             .unwrap_or(0)
             .min(self.vms.len().saturating_sub(1));
-        self.status_message = Some("Configs reloaded.".to_string());
+        self.status_message =
+            Some(load_warning(&warnings).unwrap_or_else(|| "Configs reloaded.".to_string()));
         Ok(())
     }
 
@@ -401,7 +442,7 @@ impl App {
             tracing::warn!(vm = %name, "User requested force kill");
             vm.controller = None;
             vm.runner.force_kill().await;
-            vm.status = "STOPPED".to_string();
+            vm.status = VmStatus::Stopped;
             self.status_message = Some(format!("Killed VM '{}'.", name));
         }
     }
@@ -410,7 +451,7 @@ impl App {
         let Some(vm) = self.vms.get(self.selected_index) else {
             return;
         };
-        if vm.status == "PAUSED" {
+        if vm.status == VmStatus::Qemu(RunState::Paused) {
             self.send_selected(VmCmd::Cont, "resume");
         } else {
             self.send_selected(VmCmd::Stop, "pause");

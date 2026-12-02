@@ -2,6 +2,7 @@
 name = "barelab"
 version = "0.1.0"
 edition = "2021"
+description = "TUI for local x86_64 QEMU VMs as a testbed for bare-metal OS installers (x86_64 only for now)"
 
 [dependencies]
 tokio = { version = "1.38", features = ["full"] }

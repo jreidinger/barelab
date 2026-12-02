@@ -24,6 +24,7 @@ async fn main() -> Result<()> {
     logging::init_logging();
     let paths = AppPaths::new()?;
     paths.ensure_dirs()?;
+    paths.migrate_legacy_state();
 
     let host_info = host_info::spawn().await;
     let mut app = App::new(paths, host_info)?;

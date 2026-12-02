@@ -2,6 +2,12 @@
 
 A terminal user interface (TUI) in Rust for managing local full VMs via QMP sockets and JSON definitions, built specifically as a testbed for bare-metal OS installers (such as Agama, YaST, Anaconda, etc.).
 
+> **Scope: x86_64 only (proof of concept).** barelab currently supports only x86_64 guests
+> on x86_64 hosts. It always runs `qemu-system-x86_64` with the `q35` machine type,
+> x86-specific devices (AHCI, ISA IPMI KCS, i6300esb watchdog, `tpm-crb`) and x86_64
+> OVMF/SeaBIOS firmware. Other architectures (aarch64, ppc64le, s390x, ...) are out of
+> scope for now. Configs with any other `arch` are rejected at load time.
+
 ## Why
 
 `virt-manager` is heavy, GUI-bound, and slow when iterating on system installers, bootloaders, and low-level Linux components locally. Writing one-off shell scripts around `qemu-system-*` quickly turns into unmaintainable flag soup, while `libvirt` adds C dependencies and XML boilerplate that gets in the way during fast local testing.
@@ -21,7 +27,11 @@ Why not `cockpit-machines`? It is web/browser-oriented and geared toward remote 
 ## Configuration (JSON)
 
 Machines are discovered automatically from `~/.config/barelab/machines/*.json`.
-Runtime sockets (QMP, Serial) are safely placed in `~/.local/share/barelab/run/` (or `$XDG_DATA_HOME/barelab/run/`).
+Runtime sockets and pid files (QMP, Serial, TPM) are placed in `~/.local/share/barelab/run/`.
+Persistent per-VM state (UEFI NVRAM `<name>.vars.fd`, TPM state `<name>-tpm/`) lives in `~/.local/share/barelab/state/`; files from older versions are moved there automatically on startup.
+UEFI firmware is discovered from the standard QEMU firmware descriptors (`/usr/share/qemu/firmware/*.json`, overridable in `/etc/qemu/firmware` and `~/.config/qemu/firmware`).
+
+The `arch` field is optional and defaults to `"x86_64"`, the only accepted value at the moment (see *Scope* above). It exists so configs stay forward compatible if more architectures are added later.
 
 Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 
@@ -203,6 +213,13 @@ sudo zypper in virt-viewer
 | `Esc` | Save changes and return to VM wizard |
 
 ## Building & Running
+
+Requirements (x86_64 Linux host):
+
+- `qemu-system-x86_64`, with KVM (`/dev/kvm`) recommended; TCG emulation is used as a fallback.
+- `qemu-img` for disk creation and resizing.
+- x86_64 OVMF for UEFI VMs (`qemu-ovmf-x86_64` on openSUSE, `ovmf` on Debian/Ubuntu, `edk2-ovmf` on Fedora/Arch).
+- Optional: `swtpm` for TPM 2.0, and `remote-viewer` or `spicy` for SPICE.
 
 ```bash
 cargo build --release

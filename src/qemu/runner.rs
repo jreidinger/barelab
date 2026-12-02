@@ -1,7 +1,9 @@
 use crate::config::MachineConfig;
 use crate::errors::QemuError;
 use crate::paths::AppPaths;
+use crate::config::Firmware;
 use crate::qemu::builder::build_qemu_command;
+use crate::qemu::firmware::{find_uefi_firmware, UefiFirmware};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -24,6 +26,14 @@ pub struct QemuRunner {
     pub swtpm_child: Option<Child>,
     pub last_error: Arc<Mutex<Option<String>>>,
     pub last_command: Arc<Mutex<Option<String>>>,
+}
+
+fn firmware_for(config: &MachineConfig) -> Option<&'static UefiFirmware> {
+    match config.firmware {
+        Firmware::Bios => None,
+        Firmware::Uefi => find_uefi_firmware(false),
+        Firmware::UefiSecureBoot => find_uefi_firmware(true),
+    }
 }
 
 /// True if a NUL-separated `/proc/<pid>/cmdline` contains `-pidfile <pid_file>`.
@@ -67,6 +77,7 @@ impl QemuRunner {
                 &self.vars_path,
                 &self.pid_file,
                 &self.tpm_socket,
+                firmware_for(config),
             );
             format!("{} {}", cmd_spec.program, cmd_spec.args.join(" "))
         }
@@ -135,24 +146,17 @@ impl QemuRunner {
         let _ = fs::remove_file(&self.serial_socket);
         let _ = fs::remove_file(&self.pid_file);
 
-        if config.firmware != crate::config::Firmware::Bios
-            && crate::qemu::builder::find_uefi_firmware(
-                config.firmware == crate::config::Firmware::UefiSecureBoot,
-            )
-            .is_none()
-            && crate::qemu::builder::find_single_uefi_rom().is_none()
-        {
-            let err_msg = format!(
-                "UEFI firmware (OVMF) was not found on host.\nPlease install 'qemu-ovmf-x86_64' (openSUSE: sudo zypper in qemu-ovmf-x86_64) or 'ovmf' (Ubuntu/Debian: sudo apt install ovmf), or switch VM '{}' to BIOS in Edit mode ('e').",
-                self.name
-            );
-            tracing::error!(vm = %self.name, "{}", err_msg);
-            *self.last_error.lock().unwrap() = Some(err_msg.clone());
-            return Err(QemuError::SpawnFailed {
-                program: "qemu-system-x86_64".to_string(),
-                source: std::io::Error::new(std::io::ErrorKind::NotFound, err_msg),
-            });
-        }
+        let uefi = match self.prepare_uefi(config) {
+            Ok(fw) => fw,
+            Err(msg) => {
+                tracing::error!(vm = %self.name, "{}", msg);
+                *self.last_error.lock().unwrap() = Some(msg.clone());
+                return Err(QemuError::SpawnFailed {
+                    program: "qemu-system-x86_64".to_string(),
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, msg),
+                });
+            }
+        };
 
         if config.tpm_enabled {
             if let Err(e) = self.start_swtpm().await {
@@ -168,6 +172,7 @@ impl QemuRunner {
             &self.vars_path,
             &self.pid_file,
             &self.tpm_socket,
+            uefi,
         );
         let full_cmd = format!("{} {}", cmd_spec.program, cmd_spec.args.join(" "));
         *self.last_command.lock().unwrap() = Some(full_cmd.clone());
@@ -246,6 +251,35 @@ impl QemuRunner {
                 Ok(())
             }
         }
+    }
+
+    /// Resolve UEFI firmware and make sure this VM has its NVRAM file
+    /// (copied from the firmware's template on first boot).
+    fn prepare_uefi(&self, config: &MachineConfig) -> Result<Option<&'static UefiFirmware>, String> {
+        if config.firmware == Firmware::Bios {
+            return Ok(None);
+        }
+        let fw = firmware_for(config).ok_or_else(|| {
+            format!(
+                "UEFI firmware (OVMF) was not found on host.\nPlease install 'qemu-ovmf-x86_64' (openSUSE: sudo zypper in qemu-ovmf-x86_64) or 'ovmf' (Ubuntu/Debian: sudo apt install ovmf), or switch VM '{}' to BIOS in Edit mode ('e').",
+                self.name
+            )
+        })?;
+        if !self.vars_path.exists() {
+            if let Some(parent) = self.vars_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Cannot create {}: {}", parent.display(), e))?;
+            }
+            fs::copy(&fw.vars_template, &self.vars_path).map_err(|e| {
+                format!(
+                    "Cannot create UEFI NVRAM {} from {}: {}",
+                    self.vars_path.display(),
+                    fw.vars_template.display(),
+                    e
+                )
+            })?;
+        }
+        Ok(Some(fw))
     }
 
     /// Start swtpm and wait until its control socket exists. With `terminate`
@@ -383,7 +417,7 @@ mod tests {
     #[test]
     fn test_cmdline_matches() {
         let ours = Path::new("/run/my vm.pid");
-        let cmd = b"qemu-system-x86_64\0-name\0vm\0-pidfile\0/run/my vm.pid\0-m\02048M\0";
+        let cmd = b"qemu-system-x86_64\0-name\0vm\0-pidfile\0/run/my vm.pid\0-m\x002048M\0";
         assert!(cmdline_matches(cmd, ours));
         assert!(!cmdline_matches(cmd, Path::new("/run/other.pid")));
         assert!(!cmdline_matches(b"bash\0-l\0", ours));
@@ -396,6 +430,7 @@ mod tests {
         let paths = AppPaths {
             config_dir: "/tmp/cfg".into(),
             runtime_dir: "/tmp/run".into(),
+            state_dir: "/tmp/state".into(),
             disks_dir: "/tmp/disks".into(),
         };
         let runner = QemuRunner::new("vm", &paths);

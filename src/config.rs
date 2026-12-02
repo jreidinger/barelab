@@ -183,6 +183,8 @@ fn default_spice_port() -> u16 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MachineConfig {
     pub name: String,
+    /// Guest architecture. Only `"x86_64"` is supported (POC scope, enforced by
+    /// `validate()`); the builder emits x86-only machine, devices and firmware.
     #[serde(default = "default_arch")]
     pub arch: String,
     #[serde(default = "default_firmware")]
@@ -257,6 +259,18 @@ impl MachineConfig {
     /// Structural checks shared by hand-edited JSON (on load) and the creation form.
     pub fn validate(&self) -> Result<(), ConfigError> {
         validate_vm_name(&self.name).map_err(ConfigError::Validation)?;
+        // The builder emits x86-specific devices, firmware and machine type.
+        if self.arch != "x86_64" {
+            return Err(ConfigError::Validation(format!(
+                "Unsupported arch '{}': only x86_64 is supported",
+                self.arch
+            )));
+        }
+        if self.vcpu == 0 || self.memory_mib < 128 {
+            return Err(ConfigError::Validation(
+                "vcpu must be > 0 and memory_mib at least 128".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -314,11 +328,17 @@ impl MachineConfig {
         Ok(())
     }
 
-    pub fn load_all_from_dir<P: AsRef<Path>>(dir: P) -> Result<Vec<Self>, ConfigError> {
+    /// Load every `*.json` config. Files that fail to parse or validate are skipped
+    /// and reported in the second vector (the TUI owns the terminal, so we must not
+    /// print).
+    pub fn load_all_from_dir<P: AsRef<Path>>(
+        dir: P,
+    ) -> Result<(Vec<Self>, Vec<String>), ConfigError> {
+        let mut warnings = Vec::new();
         let mut configs = Vec::new();
         let dir_ref = dir.as_ref();
         if !dir_ref.exists() {
-            return Ok(configs);
+            return Ok((configs, warnings));
         }
 
         let entries = fs::read_dir(dir_ref).map_err(|source| ConfigError::Io {
@@ -338,13 +358,14 @@ impl MachineConfig {
                 match Self::load_from_file(&path) {
                     Ok(cfg) => configs.push(cfg),
                     Err(e) => {
-                        eprintln!("Warning: Failed to load machine config {:?}: {}", path, e);
+                        tracing::warn!(path = %path.display(), error = %e, "Failed to load machine config");
+                        warnings.push(e.to_string());
                     }
                 }
             }
         }
         configs.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(configs)
+        Ok((configs, warnings))
     }
 }
 

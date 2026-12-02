@@ -1,4 +1,5 @@
-use crate::tui::app::{ActiveView, App};
+use crate::qmp::controller::RunState;
+use crate::tui::app::{ActiveView, App, VmStatus};
 use crate::tui::create_vm::FormField;
 use crate::tui::network_manager::NetworkFocus;
 use crate::tui::port_forward::PfFocus;
@@ -64,6 +65,17 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     render_status_bar(frame, app, chunks[2]);
     render_footer(frame, app, chunks[3]);
+}
+
+fn status_color(app: &App, status: &VmStatus) -> Color {
+    match status {
+        VmStatus::Qemu(RunState::Running) => app.theme.accent_green,
+        VmStatus::Qemu(RunState::Paused) | VmStatus::Starting | VmStatus::NoQmp => {
+            app.theme.accent_yellow
+        }
+        VmStatus::Failed(_) => app.theme.accent_red,
+        VmStatus::Stopped | VmStatus::Qemu(RunState::Other(_)) => app.theme.fg_muted,
+    }
 }
 
 fn render_header(frame: &mut Frame, app: &App, area: Rect) {
@@ -147,12 +159,7 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
         let is_selected = i == app.selected_index;
         let prefix = if is_selected { "> " } else { "  " };
 
-        let status_color = match vm.status.as_str() {
-            "RUNNING" => app.theme.accent_green,
-            "PAUSED" => app.theme.accent_yellow,
-            "STOPPED" => app.theme.fg_muted,
-            _ => app.theme.accent_red,
-        };
+        let status_color = status_color(app, &vm.status);
 
         let nic_total = vm.config.networks.len();
         let up_count = (0..nic_total)
@@ -191,7 +198,7 @@ fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(name_fg).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                vm.status.clone(),
+                vm.status.to_string(),
                 Style::default()
                     .fg(status_color)
                     .add_modifier(Modifier::BOLD),
@@ -246,15 +253,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
     let details_text = if let Some(vm) = app.vms.get(app.selected_index) {
         let mut lines = Vec::new();
 
-        let status_color = if vm.status == "RUNNING" {
-            app.theme.accent_green
-        } else if vm.status == "PAUSED" {
-            app.theme.accent_yellow
-        } else if vm.status.starts_with("FAILED") {
-            app.theme.accent_red
-        } else {
-            app.theme.fg_muted
-        };
+        let status_color = status_color(app, &vm.status);
 
         lines.push(Line::from(vec![
             Span::styled(
@@ -277,7 +276,7 @@ fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                &vm.status,
+                vm.status.to_string(),
                 Style::default()
                     .fg(status_color)
                     .add_modifier(Modifier::BOLD),

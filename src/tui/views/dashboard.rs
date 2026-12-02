@@ -656,19 +656,69 @@ pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App,
                 ),
             ]));
         }
-        if vm.config.firmware == crate::config::Firmware::UefiSecureBoot {
+        // 6. UEFI / NVRAM State & Fast Installer Reset Loop
+        if vm.config.firmware != crate::config::Firmware::Bios {
+            let vars_path = app.paths.vars_path(&vm.config.name);
+            glines.push(Line::from(""));
+            glines.push(Line::from(vec![Span::styled(
+                "◆ UEFI / NVRAM State & Fast Reset Loop:",
+                Style::default()
+                    .fg(app.theme.accent_yellow)
+                    .add_modifier(Modifier::BOLD),
+            )]));
             glines.push(Line::from(vec![
                 Span::styled(
-                    "  Firmware:  ",
+                    "  Reset NVRAM:   ",
                     Style::default()
                         .fg(app.theme.accent_cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    "UEFI Secure Boot active with SMM and pre-enrolled Microsoft/openSUSE keys.",
-                    Style::default().fg(app.theme.fg_secondary),
+                    format!("rm {}", vars_path.display()),
+                    Style::default()
+                        .fg(app.theme.fg_primary)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]));
+            glines.push(Line::from(vec![Span::styled(
+                "                 (Installer efibootmgr overrides -boot order once written; delete .vars.fd to restore clean boot order)",
+                Style::default().fg(app.theme.fg_muted),
+            )]));
+            if vm.config.tpm_enabled {
+                let tpm_dir = app.paths.tpm_dir(&vm.config.name);
+                glines.push(Line::from(vec![
+                    Span::styled(
+                        "  Reset TPM:     ",
+                        Style::default()
+                            .fg(app.theme.accent_cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("rm -rf {}", tpm_dir.display()),
+                        Style::default()
+                            .fg(app.theme.fg_primary)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                glines.push(Line::from(vec![Span::styled(
+                    "                 (Clears persistent TPM NVRAM keys and PCR measurements)",
+                    Style::default().fg(app.theme.fg_muted),
+                )]));
+            }
+            if vm.config.firmware == crate::config::Firmware::UefiSecureBoot {
+                glines.push(Line::from(vec![
+                    Span::styled(
+                        "  Secure Boot:   ",
+                        Style::default()
+                            .fg(app.theme.accent_cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        "UEFI Secure Boot active with SMM and pre-enrolled Microsoft/openSUSE keys.",
+                        Style::default().fg(app.theme.fg_secondary),
+                    ),
+                ]));
+            }
         }
 
         glines

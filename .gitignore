@@ -1,0 +1,9 @@
+# Cargo build output
+/target/
+
+# Editor / OS clutter
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/

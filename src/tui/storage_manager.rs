@@ -72,6 +72,18 @@ impl StorageFocus {
     }
 }
 
+/// Next (or previous) element after `cur` in `items`, wrapping around.
+fn cycle<T: Clone + PartialEq>(items: &[T], cur: &T, forward: bool) -> T {
+    let idx = items.iter().position(|x| x == cur).unwrap_or(0);
+    let n = items.len();
+    items[if forward {
+        (idx + 1) % n
+    } else {
+        (idx + n - 1) % n
+    }]
+    .clone()
+}
+
 pub struct StorageManagerModal {
     pub drives: Vec<DriveConfig>,
     pub selected_drive_index: usize,
@@ -202,53 +214,100 @@ impl StorageManagerModal {
         }
     }
 
-    pub fn toggle_or_cycle(&mut self) {
+    /// Change the focused field's value: numbers step by one, choices cycle
+    /// (backwards when `forward` is false), booleans flip.
+    pub fn change_value(&mut self, forward: bool) {
         match self.focused {
+            StorageFocus::InputSize => self.step_size(forward),
+            StorageFocus::InputPaths => self.step_paths(forward),
             StorageFocus::InputMedia => {
-                self.input_media = match self.input_media {
-                    DriveMedia::Disk => DriveMedia::Cdrom,
-                    DriveMedia::Cdrom => DriveMedia::Disk,
-                };
+                self.input_media = cycle(
+                    &[DriveMedia::Disk, DriveMedia::Cdrom],
+                    &self.input_media,
+                    forward,
+                );
                 if self.input_media == DriveMedia::Cdrom {
                     self.input_readonly = true;
                     self.input_overlay = false;
+                    if !self.input_bus.supports_cdrom() {
+                        self.input_bus = DriveBus::default_cdrom();
+                    }
                 }
             }
             StorageFocus::InputBus => {
-                self.input_bus = match self.input_bus {
-                    DriveBus::Virtio => DriveBus::Scsi,
-                    DriveBus::Scsi => DriveBus::Sata,
-                    DriveBus::Sata => DriveBus::Nvme,
-                    DriveBus::Nvme => DriveBus::Usb,
-                    DriveBus::Usb => DriveBus::Ide,
-                    DriveBus::Ide => DriveBus::Virtio,
-                };
+                let buses = [
+                    DriveBus::Virtio,
+                    DriveBus::Scsi,
+                    DriveBus::Sata,
+                    DriveBus::Nvme,
+                    DriveBus::Usb,
+                    DriveBus::Ide,
+                ];
+                // CD-ROMs skip buses without a CD device (virtio, NVMe).
+                let usable: Vec<DriveBus> = buses
+                    .into_iter()
+                    .filter(|b| self.input_media != DriveMedia::Cdrom || b.supports_cdrom())
+                    .collect();
+                self.input_bus = cycle(&usable, &self.input_bus, forward);
+            }
+            StorageFocus::InputSectorSize if self.input_media == DriveMedia::Cdrom => {
+                self.error_message = Some("CD/DVD drives always use 2048-byte sectors".to_string());
+            }
+            StorageFocus::InputSectorSize if !self.sector_size_available() => {
+                self.error_message = Some(format!(
+                    "{:?} supports only 512-byte sectors",
+                    self.input_bus
+                ));
             }
             StorageFocus::InputSectorSize => {
-                let sizes = [512, 1024, 2048, 4096, 8192, 16384];
-                let idx = sizes
-                    .iter()
-                    .position(|&s| s == self.input_sector_size)
-                    .unwrap_or(0);
-                self.input_sector_size = sizes[(idx + 1) % sizes.len()];
+                self.input_sector_size = cycle(
+                    &[512, 1024, 2048, 4096, 8192, 16384],
+                    &self.input_sector_size,
+                    forward,
+                );
             }
-            StorageFocus::InputPaths => {
-                self.input_paths = match self.input_paths {
-                    1 => 2,
-                    2 => 4,
-                    3 => 4,
-                    4 => 8,
-                    _ => 1,
-                };
+            StorageFocus::InputOverlay if !self.overlay_available() => {
+                self.error_message =
+                    Some("Overlay is not available for multipath disks".to_string());
             }
-            StorageFocus::InputOverlay => {
-                self.input_overlay = !self.input_overlay;
+            StorageFocus::InputOverlay => self.input_overlay = !self.input_overlay,
+            StorageFocus::InputReadOnly if !self.readonly_available() => {
+                self.error_message = Some(format!(
+                    "Read-only hard disks are not supported on {:?}",
+                    self.input_bus
+                ));
             }
-            StorageFocus::InputReadOnly => {
-                self.input_readonly = !self.input_readonly;
-            }
+            StorageFocus::InputReadOnly => self.input_readonly = !self.input_readonly,
             _ => {}
         }
+    }
+
+    /// Enter/Space: cycle forward, except Paths which jumps through the common
+    /// layouts 1 -> 2 -> 4 -> 8 -> 1.
+    pub fn toggle_or_cycle(&mut self) {
+        if self.focused == StorageFocus::InputPaths {
+            self.input_paths = match self.input_paths {
+                1 => 2,
+                2 | 3 => 4,
+                4..=7 => 8,
+                _ => 1,
+            };
+        } else {
+            self.change_value(true);
+        }
+    }
+
+    /// Sector size is only a choice for hard disks on buses that support it.
+    pub fn sector_size_available(&self) -> bool {
+        self.input_media == DriveMedia::Disk && self.input_bus.supports_custom_sector_size()
+    }
+
+    pub fn readonly_available(&self) -> bool {
+        self.input_media == DriveMedia::Cdrom || self.input_bus.supports_readonly_disk()
+    }
+
+    pub fn overlay_available(&self) -> bool {
+        self.input_paths <= 1
     }
 
     pub fn step_size(&mut self, forward: bool) {
@@ -293,9 +352,13 @@ impl StorageManagerModal {
             serial: existing_serial,
             paths: self.input_paths,
             multipath: self.input_paths > 1,
-            sector_size: self.input_sector_size,
-            overlay: self.input_overlay,
-            readonly: self.input_readonly,
+            sector_size: if self.sector_size_available() {
+                self.input_sector_size
+            } else {
+                512
+            },
+            overlay: self.input_overlay && self.overlay_available(),
+            readonly: self.input_readonly && self.readonly_available(),
         };
 
         if let Some(idx) = self.editing_drive_index {
@@ -369,13 +432,14 @@ mod tests {
         modal.input_paths = 4;
         modal.input_sector_size = 4096;
         assert!(modal.add_or_update_drive());
+        // SATA can't do 4Kn, so the stored drive falls back to 512 (the UI shows why)
 
         // Verify updated in place
         assert_eq!(modal.drives.len(), 2);
         assert_eq!(modal.drives[1].bus, DriveBus::Sata);
         assert_eq!(modal.drives[1].paths, 4);
         assert!(modal.drives[1].multipath);
-        assert_eq!(modal.drives[1].sector_size, 4096);
+        assert_eq!(modal.drives[1].sector_size, 512);
         assert_eq!(modal.total_rows(), 3);
 
         // Jump to add new
@@ -383,5 +447,41 @@ mod tests {
         assert_eq!(modal.selected_drive_index, modal.drives.len());
         assert_eq!(modal.editing_drive_index, None);
         assert!(modal.input_path.is_empty());
+    }
+
+    #[test]
+    fn test_change_value_cycles_both_ways() {
+        let mut m = StorageManagerModal::new(vec![], Path::new("/tmp/x.qcow2"));
+        m.focused = StorageFocus::InputSectorSize;
+        m.change_value(false); // 512 wraps back to 16384
+        assert_eq!(m.input_sector_size, 16384);
+        m.change_value(true);
+        assert_eq!(m.input_sector_size, 512);
+
+        m.focused = StorageFocus::InputPaths;
+        m.change_value(true);
+        assert_eq!(m.input_paths, 2);
+        m.toggle_or_cycle(); // Enter: 2 -> 4
+        assert_eq!(m.input_paths, 4);
+
+        // multipath disables overlay; the toggle reports why instead of flipping
+        m.focused = StorageFocus::InputOverlay;
+        let before = m.input_overlay;
+        m.change_value(true);
+        assert_eq!(m.input_overlay, before);
+        assert!(m.error_message.is_some());
+
+        // switching to CD-ROM moves off virtio onto the default CD bus, and
+        // cycling the bus never lands on virtio/NVMe
+        m.input_bus = DriveBus::Virtio;
+        m.focused = StorageFocus::InputMedia;
+        m.change_value(true);
+        assert_eq!(m.input_media, DriveMedia::Cdrom);
+        assert_eq!(m.input_bus, DriveBus::Usb);
+        m.focused = StorageFocus::InputBus;
+        for _ in 0..8 {
+            m.change_value(true);
+            assert!(m.input_bus.supports_cdrom(), "{:?}", m.input_bus);
+        }
     }
 }

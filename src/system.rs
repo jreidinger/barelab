@@ -50,6 +50,11 @@ const PORT_PROBE_TTL: Duration = Duration::from_secs(2);
 /// True if something already listens on 127.0.0.1:`port` (TCP). Results are cached
 /// for a couple of seconds because the forms call this on every frame.
 pub fn tcp_port_in_use(port: u16) -> bool {
+    // Unit tests must not depend on what happens to listen on the developer's
+    // machine (e.g. a running VM forwarding 2222); they test the conflict logic.
+    if cfg!(test) {
+        return false;
+    }
     static CACHE: Mutex<Option<HashMap<u16, (Instant, bool)>>> = Mutex::new(None);
     let mut guard = CACHE.lock().unwrap();
     let cache = guard.get_or_insert_with(HashMap::new);

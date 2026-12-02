@@ -30,6 +30,30 @@ pub enum DriveBus {
     Nvme,
 }
 
+impl DriveBus {
+    /// QEMU's IDE/AHCI devices require 512-byte logical sectors.
+    pub fn supports_custom_sector_size(&self) -> bool {
+        !matches!(self, DriveBus::Sata | DriveBus::Ide)
+    }
+
+    /// Buses with a real CD/DVD device (`scsi-cd`, `ide-cd`, USB mass storage).
+    /// virtio-blk and NVMe would only expose the ISO as a plain disk.
+    pub fn supports_cdrom(&self) -> bool {
+        !matches!(self, DriveBus::Virtio | DriveBus::Nvme)
+    }
+
+    /// Default bus for a new CD-ROM: USB, like a BMC's "virtual media" or a USB
+    /// stick, which is how installers usually arrive on bare metal.
+    pub fn default_cdrom() -> Self {
+        DriveBus::Usb
+    }
+
+    /// QEMU's `ide-hd` can't attach read-only images (`ide-cd` can).
+    pub fn supports_readonly_disk(&self) -> bool {
+        !matches!(self, DriveBus::Sata | DriveBus::Ide)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DriveConfig {
     pub path: PathBuf,
@@ -50,6 +74,9 @@ pub struct DriveConfig {
     #[serde(default)]
     pub readonly: bool,
 }
+
+/// Sector size every CD/DVD drive reports (fixed by the MMC standard).
+pub const CDROM_SECTOR_SIZE: u32 = 2048;
 
 fn default_paths() -> u32 {
     1
@@ -294,6 +321,46 @@ impl MachineConfig {
             if d.path.as_os_str().is_empty() {
                 return invalid(format!("Drive #{} has an empty path", i + 1));
             }
+            if d.media == DriveMedia::Cdrom && !d.bus.supports_cdrom() {
+                return invalid(format!(
+                    "Drive #{}: {:?} has no CD-ROM device; use USB, SATA, SCSI or IDE",
+                    i + 1,
+                    d.bus
+                ));
+            }
+            if d.media == DriveMedia::Cdrom
+                && d.sector_size != 512
+                && d.sector_size != CDROM_SECTOR_SIZE
+            {
+                return invalid(format!(
+                    "Drive #{}: CD-ROM sector size is fixed at {} bytes; remove sector_size",
+                    i + 1,
+                    CDROM_SECTOR_SIZE
+                ));
+            }
+            if d.media == DriveMedia::Disk
+                && d.sector_size != 512
+                && !d.bus.supports_custom_sector_size()
+            {
+                return invalid(format!(
+                    "Drive #{}: {:?} only supports 512-byte sectors; use virtio, SCSI, NVMe or USB for 4Kn",
+                    i + 1,
+                    d.bus
+                ));
+            }
+            if d.readonly && d.media == DriveMedia::Disk && !d.bus.supports_readonly_disk() {
+                return invalid(format!(
+                    "Drive #{}: read-only hard disks are not supported on {:?}",
+                    i + 1,
+                    d.bus
+                ));
+            }
+            if d.overlay && d.media == DriveMedia::Disk && d.effective_paths() > 1 {
+                return invalid(format!(
+                    "Drive #{}: overlay is not supported for multipath disks",
+                    i + 1
+                ));
+            }
             if !(d.sector_size.is_power_of_two() && (512..=65536).contains(&d.sector_size)) {
                 return invalid(format!(
                     "Drive #{}: sector_size {} must be a power of two between 512 and 65536",
@@ -469,6 +536,33 @@ mod tests {
         ));
         assert!(invalid(r#"{"name":"a","boot_order":"cz"}"#));
         assert!(invalid(r#"{"name":"a","boot_order":""}"#));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","paths":2,"overlay":true}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"sata","sector_size":4096}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"ide","readonly":true}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x.iso","media":"cdrom","bus":"usb","sector_size":4096}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x.iso","media":"cdrom","bus":"virtio"}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x.iso","media":"cdrom","bus":"nvme"}]}"#
+        ));
+        assert!(!invalid(
+            r#"{"name":"a","drives":[{"path":"/x.iso","media":"cdrom","bus":"sata","sector_size":2048}]}"#
+        ));
+        assert!(!invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"ide","media":"cdrom","readonly":true}]}"#
+        ));
+        assert!(!invalid(
+            r#"{"name":"a","drives":[{"path":"/x","paths":2},{"path":"/y","overlay":true}]}"#
+        ));
     }
 
     #[test]

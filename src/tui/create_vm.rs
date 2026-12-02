@@ -456,6 +456,10 @@ impl CreateVmForm {
                     self.spice_port = self.spice_port.saturating_sub(1).max(1024);
                 }
             }
+            // Remaining fields (firmware, toggles): +/- changes the value too.
+            _ if matches!(c, '+' | '=' | '-' | '_') => {
+                self.step_focused_value(matches!(c, '+' | '='));
+            }
             _ => {}
         }
     }
@@ -504,6 +508,13 @@ impl CreateVmForm {
 
     pub fn step_focused_value(&mut self, forward: bool) {
         match self.focused_field {
+            FormField::Firmware if !forward => {
+                self.firmware = match self.firmware {
+                    Firmware::Bios => Firmware::UefiSecureBoot,
+                    Firmware::Uefi => Firmware::Bios,
+                    Firmware::UefiSecureBoot => Firmware::Uefi,
+                };
+            }
             FormField::Vcpu => {
                 let cur = self.vcpu.parse::<u32>().unwrap_or(2);
                 if forward {

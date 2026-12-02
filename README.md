@@ -83,8 +83,14 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 
 - **Fleet Dashboard & Bare-Metal Guidance Card:** View all configured machines with real-time status and live testbed guidance: host `tc` TAP throttling commands, enterprise proxy boot parameters, USB flash media notes, and server hardware status.
 - **Dedicated Storage Manager (`F2` / `Enter`):** Manage an arbitrary list of storage devices across heterogeneous bus types (`VirtIO`, `SCSI`, `SATA`, `NVMe`, `USB`, `IDE`).
-  - **Configurable Sector Sizes:** Native 4096-byte (`4Kn`), standard `512e`, 2048-byte optical, or 8K/16K enterprise flash NAND LBA formats.
-  - **Configurable N-Path Multipath SAN:** Set `Paths: [ 1..8 ]` on any disk to automatically provision dual/quad controller paths (e.g. dual/quad SCSI HBAs) with `share-rw=on` and shared WWN/serial for DM-Multipath testing without manual drive duplication.
+  - **Configurable Sector Sizes:** 512 B (classic), 2048 B (CD/DVD), 4096 B ("4K native": the guest sees 4 KiB logical and physical sectors), or 1K/8K/16K sectors on virtio, SCSI, NVMe and USB. SATA/IDE are limited to 512-byte sectors (a QEMU restriction). CD/DVD media always use 2048-byte sectors, so the setting doesn't apply to them.
+  - **Configurable N-Path Multipath SAN:** Set `Paths: [ 1..8 ]` on any disk to automatically provision dual/quad controller paths (e.g. dual/quad SCSI HBAs) with shared WWN/serial for DM-Multipath testing without manual drive duplication. All paths share one QEMU `-blockdev` node attached with `share-rw=on`. Multipath disks can't use ephemeral overlays.
+  - **Unsupported combinations:** These are rejected when a config loads and shown as disabled (`N/A`) in the storage manager:
+    - overlay on a multipath disk
+    - a non-512 sector size on SATA/IDE
+    - a read-only hard disk on SATA/IDE (read-only CD-ROMs are fine)
+    - a sector size other than 2048 on a CD-ROM
+    - a CD-ROM on virtio or NVMe. These buses have no CD device and would only expose the ISO as a plain disk. A new CD-ROM defaults to USB, like a BMC's virtual media, and SATA, SCSI and IDE also work.
   - **In-Place Drive Editing:** Edit any drive in place (`e` / `Enter`).
 - **Dedicated Network Manager (`F3` / `Enter`):** Configure multi-NIC environments with diverse hardware models (`virtio-net-pci`, `e1000e`, `rtl8139`, `vmxnet3`), distinct subnets per interface (`10.0.2.0/24`, `10.0.3.0/24`, etc.), isolated private VLANs, or host **TAP** interfaces for network rate-limiting.
 - **TPM 2.0 & Full Disk Encryption (FDE2 / Measured Boot):** Built-in software TPM 2.0 (`swtpm` / `tpm-crb`) to test LUKS2 encryption, `systemd-cryptenroll`, and PCR measurements during bare-metal OS installation.
@@ -102,7 +108,7 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 - **Interactive File Browser:** Integrated file picker (`F2` on path inputs) to explore directories with windowed scrolling, live typing search/filtering, and quick shortcut (`Ctrl-N` / `F3`) to select the current directory as the disk target.
 - **Systemd Journal Debug Logging:** Integrated with `tracing` and `tracing-journald` so full QEMU execution commands and errors are cleanly logged to systemd journal under identifier `barelab`.
 - **Safe Directory Isolation:** Default socket and state management in user-local directories (`~/.local/share/barelab/run/`) and disks in (`~/.local/share/barelab/disks/`) instead of world-writable `/tmp`.
-- **Fast Reset Ephemeral Overlays:** Set `"overlay": true` on any drive to discard writes upon VM exit using QEMU ephemeral snapshots.
+- **Fast Reset Ephemeral Overlays:** Set `"overlay": true` on a single-path drive to discard writes upon VM exit using QEMU ephemeral snapshots. UEFI NVRAM is discarded too, but only when every writable disk is an overlay.
 - **Dual-Mode Serial Console:**
   - **Terminal emulation:** Guest output goes through a VT100/xterm emulator (`vt100` crate), so full-screen programs such as the GRUB menu and editor, installers, `less` or `vi` render with correct cursor positioning, colors and highlighting. There are 5000 rows of scrollback.
   - **View Mode:** Watch the live screen and scroll back through history.
@@ -204,13 +210,13 @@ sudo zypper in virt-viewer
 
 | Key | Action |
 | --- | --- |
-| `Tab` / `Shift-Tab` | Move focus between table and input fields |
+| `Tab` / `Shift-Tab`, arrows | Move focus between fields (`↑`/`↓` select rows in a table) |
 | `Enter` / `e` | Edit selected item in place |
 | `a` | Jump to add a new device, network interface, or port rule |
 | `d` / `Delete` | Delete selected storage device, network card, or port rule |
 | `1` / `2` / `3` | One-key presets in Port Forwarding (`SSH`, `HTTP`, `HTTPS`) with auto-conflict resolution |
-| `+` / `-` (or `←` / `→`) | Step RAM (doubles/halves powers of two), disk size, and multipath path count |
-| `Space` | Toggle booleans (Overlay, ReadOnly, SPICE, TPM, IPMI, Watchdog) or cycle firmware |
+| `+` / `-` | Change the focused value: step numbers (vCPU, RAM by powers of two, disk size, path count, SPICE port), cycle choices forwards or backwards (firmware, media, bus, sector size), flip toggles |
+| `Enter` / `Space` | Cycle a choice forward or flip a toggle (Overlay, ReadOnly, SPICE, TPM, IPMI, Watchdog). On Paths it jumps through 1 → 2 → 4 → 8 |
 | `F2` | Open interactive file picker on path inputs |
 | `Esc` | Save changes and return to VM wizard |
 

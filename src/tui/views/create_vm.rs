@@ -35,7 +35,7 @@ pub(crate) fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
     let mut lines = Vec::new();
     let desc = match &form.mode {
         crate::tui::create_vm::WizardMode::Create => {
-            "Configure a new QEMU virtual machine. Tab/Down: navigate | Space/Left/Right: toggle | Enter: submit."
+            "Configure a new QEMU virtual machine. Tab/arrows: move | +/-: change value | Space: toggle/cycle | Enter: submit."
         }
         crate::tui::create_vm::WizardMode::Edit { .. } => {
             "Edit machine configuration. Changes are saved to JSON. Tab/Down: navigate | Enter: submit."
@@ -340,10 +340,12 @@ pub(crate) async fn handle_create_vm_keys(app: &mut App, key: KeyEvent) {
             app.create_form.focused_field = app.create_form.focused_field.prev(has_nat);
         }
         KeyCode::Right => {
-            app.create_form.step_focused_value(true);
+            let has_nat = app.create_form.has_user_nat_network();
+            app.create_form.focused_field = app.create_form.focused_field.next(has_nat);
         }
         KeyCode::Left => {
-            app.create_form.step_focused_value(false);
+            let has_nat = app.create_form.has_user_nat_network();
+            app.create_form.focused_field = app.create_form.focused_field.prev(has_nat);
         }
         KeyCode::F(2) => {
             app.open_storage_manager();

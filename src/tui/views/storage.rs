@@ -1,5 +1,6 @@
 //! Storage (drives) manager modal.
 
+use crate::config::DriveMedia;
 use crate::tui::app::App;
 use crate::tui::file_browser::BrowserTarget;
 use crate::tui::storage_manager::StorageFocus;
@@ -51,7 +52,12 @@ pub(crate) fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
                     if d.readonly { "[ro]" } else { "[rw]" }
                 );
 
-                let sector_str = match d.sector_size {
+                let sector = if d.media == DriveMedia::Cdrom {
+                    crate::config::CDROM_SECTOR_SIZE
+                } else {
+                    d.sector_size
+                };
+                let sector_str = match sector {
                     512 => "512 B".to_string(),
                     1024 => "1 KB".to_string(),
                     2048 => "2 KB".to_string(),
@@ -243,13 +249,10 @@ pub(crate) fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(Color::Green)
         };
 
+        // Logical = physical sector size presented to the guest.
         let sector_label = match sm.input_sector_size {
-            512 => "[ 512 B ]".to_string(),
-            4096 => "[ 4 KB (4Kn) ]".to_string(),
-            2048 => "[ 2 KB (Optical) ]".to_string(),
-            1024 => "[ 1 KB ]".to_string(),
-            8192 => "[ 8 KB ]".to_string(),
-            16384 => "[ 16 KB ]".to_string(),
+            512 => "[ 512 B (classic) ]".to_string(),
+            4096 => "[ 4096 B (4K native) ]".to_string(),
             other => format!("[ {} B ]", other),
         };
 
@@ -298,7 +301,7 @@ pub(crate) fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(format!("[ {:<24} ]", sm.input_path), p_style),
             Span::raw(" (F2)   Size: "),
             Span::styled(format!("[ {:>3} ]", sm.input_size_gib), sz_style),
-            Span::raw(" GiB (+/-)   Media: "),
+            Span::raw(" GiB   Media: "),
             Span::styled(format!("[ {:?} ]", sm.input_media), m_style),
         ]);
 
@@ -306,13 +309,32 @@ pub(crate) fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
             Span::raw("Bus: "),
             Span::styled(format!("[ {:?} ]", sm.input_bus), b_style),
             Span::raw("   Sector: "),
-            Span::styled(sector_label, sec_style),
+            if sm.sector_size_available() {
+                Span::styled(sector_label, sec_style)
+            } else {
+                Span::styled(
+                    if sm.input_media == DriveMedia::Cdrom {
+                        "[ 2048 B (fixed for CD/DVD) ]"
+                    } else {
+                        "[ 512 B only (SATA/IDE) ]"
+                    },
+                    sec_style.fg(Color::DarkGray),
+                )
+            },
             Span::raw("   Paths: "),
             Span::styled(paths_label, paths_style),
             Span::raw("   Overlay: "),
-            Span::styled(if sm.input_overlay { "[YES]" } else { "[NO]" }, ov_style),
+            if sm.overlay_available() {
+                Span::styled(if sm.input_overlay { "[YES]" } else { "[NO]" }, ov_style)
+            } else {
+                Span::styled("[N/A: multipath]", ov_style.fg(Color::DarkGray))
+            },
             Span::raw("   ReadOnly: "),
-            Span::styled(if sm.input_readonly { "[YES]" } else { "[NO]" }, ro_style),
+            if sm.readonly_available() {
+                Span::styled(if sm.input_readonly { "[YES]" } else { "[NO]" }, ro_style)
+            } else {
+                Span::styled("[N/A on SATA/IDE]", ro_style.fg(Color::DarkGray))
+            },
             Span::raw("   "),
             Span::styled(add_btn_text, add_btn_style),
         ]);
@@ -340,11 +362,16 @@ pub(crate) fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(" [ Done / Save & Return (Esc) ] ", done_style),
         ];
 
+        done_spans.push(Span::raw("   "));
         if let Some(err) = &sm.error_message {
-            done_spans.push(Span::raw("   "));
             done_spans.push(Span::styled(
                 format!("⚠ {}", err),
                 Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            done_spans.push(Span::styled(
+                "Tab/arrows: move   +/-: change value   Enter/Space: cycle/toggle   F2: browse path",
+                Style::default().fg(app.theme.fg_muted),
             ));
         }
 
@@ -355,6 +382,8 @@ pub(crate) fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
 
 pub(crate) async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
     if let Some(modal) = &mut app.storage_modal {
+        // Messages (errors, "N/A" explanations) last until the next key press.
+        modal.error_message = None;
         match key.code {
             KeyCode::Esc => {
                 app.close_storage_manager(true);
@@ -380,22 +409,10 @@ pub(crate) async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
                 }
             }
             KeyCode::Left => {
-                if modal.focused == StorageFocus::InputSize {
-                    modal.step_size(false);
-                } else if modal.focused == StorageFocus::InputPaths {
-                    modal.step_paths(false);
-                } else {
-                    modal.focused = modal.focused.prev();
-                }
+                modal.focused = modal.focused.prev();
             }
             KeyCode::Right => {
-                if modal.focused == StorageFocus::InputSize {
-                    modal.step_size(true);
-                } else if modal.focused == StorageFocus::InputPaths {
-                    modal.step_paths(true);
-                } else {
-                    modal.focused = modal.focused.next();
-                }
+                modal.focused = modal.focused.next();
             }
             KeyCode::F(2) => {
                 app.open_file_browser(BrowserTarget::DiskPath);
@@ -468,24 +485,14 @@ pub(crate) async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
                 StorageFocus::InputSize if c.is_ascii_digit() && modal.input_size_gib.len() < 4 => {
                     modal.input_size_gib.push(c);
                 }
-                StorageFocus::InputSize if c == '+' || c == '=' => {
-                    modal.step_size(true);
-                }
-                StorageFocus::InputSize if c == '-' || c == '_' => {
-                    modal.step_size(false);
-                }
                 StorageFocus::InputPaths if c.is_ascii_digit() => {
                     let d = c.to_digit(10).unwrap_or(1);
                     if (1..=8).contains(&d) {
                         modal.input_paths = d;
                     }
                 }
-                StorageFocus::InputPaths if c == '+' || c == '=' => {
-                    modal.step_paths(true);
-                }
-                StorageFocus::InputPaths if c == '-' || c == '_' => {
-                    modal.step_paths(false);
-                }
+                _ if c == '+' || c == '=' => modal.change_value(true),
+                _ if c == '-' || c == '_' => modal.change_value(false),
                 StorageFocus::DrivesList => {
                     if c == 'a' || c == 'A' || c == '+' {
                         modal.jump_to_add_new();

@@ -8,6 +8,23 @@ pub struct QemuCommand {
     pub args: Vec<String>,
 }
 
+/// Image format for `-blockdev`, which (unlike `-drive`) doesn't probe it.
+/// qcow2 is recognised by its header magic; files not created yet are judged by
+/// extension, everything else is raw.
+fn image_format(path: &Path) -> &'static str {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    let is_qcow2 = match std::fs::File::open(path) {
+        Ok(mut f) => f.read_exact(&mut magic).is_ok() && &magic == b"QFI\xfb",
+        Err(_) => path.extension().is_some_and(|e| e == "qcow2"),
+    };
+    if is_qcow2 {
+        "qcow2"
+    } else {
+        "raw"
+    }
+}
+
 /// Escape a value for QEMU's comma-separated option syntax (`,` -> `,,`), so
 /// paths/serials/names containing commas can't break out into extra options.
 /// see https://www.qemu.org/docs/master/system/qemu-manpage.html#options
@@ -254,34 +271,47 @@ pub fn build_qemu_command(
         };
         let serial_val = escape_qemu_value(serial_val);
 
-        for p in 0..path_count {
-            let drive_id = if path_count > 1 {
-                format!("drive{}_p{}", i, p)
-            } else {
-                format!("drive{}", i)
-            };
-
+        // One block backend per image. Multipath exposes that single node through
+        // several devices (`share-rw=on` on each); QEMU only allows this with an
+        // explicit `-blockdev` node, since two `-drive`s on one image would fight
+        // over the image lock.
+        let drive_id = format!("drive{}", i);
+        if path_count > 1 {
+            args.push("-blockdev".to_string());
+            args.push(format!(
+                "driver={},node-name={},read-only={},file.driver=file,file.filename={}",
+                image_format(&drive.path),
+                drive_id,
+                if drive.readonly { "on" } else { "off" },
+                escape_qemu_path(&drive.path),
+            ));
+        } else {
             let mut spec = format!(
                 "file={},if=none,media={},id={}",
                 escape_qemu_path(&drive.path),
                 media_str,
                 drive_id
             );
-
-            if path_count > 1 {
-                spec.push_str(",share-rw=on");
-            }
             if drive.overlay {
                 spec.push_str(",snapshot=on");
             }
             if drive.readonly {
                 spec.push_str(",readonly=on");
             }
-
             args.push("-drive".to_string());
             args.push(spec);
+        }
 
-            let block_size_opt = if drive.sector_size != 512 {
+        for p in 0..path_count {
+            let drive_id = if path_count > 1 {
+                format!("{},share-rw=on", drive_id)
+            } else {
+                drive_id.clone()
+            };
+
+            // CD/DVD devices always present 2048-byte sectors on their own
+            // (and ide-cd rejects the property), so only disks get it.
+            let block_size_opt = if drive.media == DriveMedia::Disk && drive.sector_size != 512 {
                 format!(
                     ",logical_block_size={},physical_block_size={}",
                     drive.sector_size, drive.sector_size
@@ -620,14 +650,27 @@ mod tests {
         assert!(cmd.args.contains(&"virtio-scsi-pci,id=scsi1".to_string()));
         assert!(cmd.args.contains(&"virtio-scsi-pci,id=scsi2".to_string()));
         assert!(cmd.args.contains(&"virtio-scsi-pci,id=scsi3".to_string()));
-        assert!(cmd
+        // One shared -blockdev node (format from the .qcow2 extension, file absent)...
+        let blockdevs: Vec<&String> = cmd
             .args
             .iter()
-            .any(|a| a.contains("drive0_p0") && a.contains("share-rw=on")));
-        assert!(cmd
-            .args
-            .iter()
-            .any(|a| a.contains("drive0_p3") && a.contains("share-rw=on")));
+            .filter(|a| a.contains("node-name="))
+            .collect();
+        assert_eq!(
+            blockdevs,
+            vec!["driver=qcow2,node-name=drive0,read-only=off,file.driver=file,file.filename=/tmp/enterprise-san.qcow2"]
+        );
+        assert!(!cmd.args.contains(&"-drive".to_string()));
+        // ...exposed through four devices, one per controller, all share-rw
+        for p in 0..4 {
+            let bus = format!("bus=scsi{}.0,drive=drive0,share-rw=on", p);
+            assert!(
+                cmd.args
+                    .iter()
+                    .any(|a| a.starts_with("scsi-hd,") && a.contains(&bus)),
+                "{bus}"
+            );
+        }
 
         // Verify 4Kn block size on device
         assert!(cmd
@@ -792,5 +835,19 @@ mod tests {
             {"path":"/os.qcow2","overlay":true},{"path":"/iso","media":"cdrom"}]}"#,
         );
         assert!(all.contains("snapshot=on"), "{all}");
+    }
+
+    #[test]
+    fn test_cdrom_never_gets_block_size() {
+        let args = build(
+            &cfg(r#"{"name":"t","drives":[
+                {"path":"/a.iso","media":"cdrom","bus":"sata","sector_size":2048},
+                {"path":"/d.qcow2","bus":"scsi","sector_size":4096}]}"#),
+            None,
+        );
+        let cd = args.iter().find(|a| a.starts_with("ide-cd,")).unwrap();
+        assert!(!cd.contains("block_size"), "{cd}");
+        let hd = args.iter().find(|a| a.starts_with("scsi-hd,")).unwrap();
+        assert!(hd.contains("logical_block_size=4096"), "{hd}");
     }
 }

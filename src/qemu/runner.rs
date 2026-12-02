@@ -1,7 +1,7 @@
+use crate::config::Firmware;
 use crate::config::MachineConfig;
 use crate::errors::QemuError;
 use crate::paths::AppPaths;
-use crate::config::Firmware;
 use crate::qemu::builder::build_qemu_command;
 use crate::qemu::firmware::{find_uefi_firmware, UefiFirmware};
 use std::fs;
@@ -86,7 +86,11 @@ impl QemuRunner {
     /// PID of our QEMU from the pidfile, but only if that process is alive *and*
     /// its command line names this VM's pidfile (guards against PID reuse).
     pub fn read_pid(&self) -> Option<u32> {
-        let pid: u32 = fs::read_to_string(&self.pid_file).ok()?.trim().parse().ok()?;
+        let pid: u32 = fs::read_to_string(&self.pid_file)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
         let cmdline = fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
         cmdline_matches(&cmdline, &self.pid_file).then_some(pid)
     }
@@ -255,7 +259,10 @@ impl QemuRunner {
 
     /// Resolve UEFI firmware and make sure this VM has its NVRAM file
     /// (copied from the firmware's template on first boot).
-    fn prepare_uefi(&self, config: &MachineConfig) -> Result<Option<&'static UefiFirmware>, String> {
+    fn prepare_uefi(
+        &self,
+        config: &MachineConfig,
+    ) -> Result<Option<&'static UefiFirmware>, String> {
         if config.firmware == Firmware::Bios {
             return Ok(None);
         }

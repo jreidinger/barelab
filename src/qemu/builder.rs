@@ -195,12 +195,18 @@ pub fn build_qemu_command(
                     args.push("-netdev".to_string());
                     args.push(format!(
                         "tap,id={},ifname={},script=no,downscript=no",
-                        netdev_id, escape_qemu_value(ifname)
+                        netdev_id,
+                        escape_qemu_value(ifname)
                     ));
                 }
             }
 
-            let mut dev_spec = format!("{},netdev={},id={}", escape_qemu_value(&net.model), netdev_id, nic_id);
+            let mut dev_spec = format!(
+                "{},netdev={},id={}",
+                escape_qemu_value(&net.model),
+                netdev_id,
+                nic_id
+            );
             if let Some(mac) = &net.mac {
                 dev_spec.push_str(&format!(",mac={}", escape_qemu_value(mac)));
             }
@@ -279,7 +285,8 @@ pub fn build_qemu_command(
 
             match drive.bus {
                 DriveBus::Virtio => {
-                    let mut dev_spec = format!("virtio-blk-pci,drive={}{}", drive_id, block_size_opt);
+                    let mut dev_spec =
+                        format!("virtio-blk-pci,drive={}{}", drive_id, block_size_opt);
                     if !serial_val.is_empty() {
                         dev_spec.push_str(&format!(",serial={}", serial_val));
                     }
@@ -321,7 +328,11 @@ pub fn build_qemu_command(
                     args.push(dev_spec);
                 }
                 DriveBus::Scsi => {
-                    let required_controllers = if path_count > 1 { path_count as usize } else { 1 };
+                    let required_controllers = if path_count > 1 {
+                        path_count as usize
+                    } else {
+                        1
+                    };
                     while has_scsi_controllers < required_controllers {
                         args.push("-device".to_string());
                         args.push(format!("virtio-scsi-pci,id=scsi{}", has_scsi_controllers));
@@ -376,7 +387,10 @@ pub fn build_qemu_command(
     // Hardware TPM 2.0 (FDE / Measured Boot)
     if config.tpm_enabled {
         args.push("-chardev".to_string());
-        args.push(format!("socket,id=chrtpm,path={}", escape_qemu_path(tpm_socket_path)));
+        args.push(format!(
+            "socket,id=chrtpm,path={}",
+            escape_qemu_path(tpm_socket_path)
+        ));
         args.push("-tpmdev".to_string());
         args.push("emulator,id=tpm0,chardev=chrtpm".to_string());
         args.push("-device".to_string());
@@ -603,12 +617,24 @@ mod tests {
         assert!(cmd.args.contains(&"virtio-scsi-pci,id=scsi1".to_string()));
         assert!(cmd.args.contains(&"virtio-scsi-pci,id=scsi2".to_string()));
         assert!(cmd.args.contains(&"virtio-scsi-pci,id=scsi3".to_string()));
-        assert!(cmd.args.iter().any(|a| a.contains("drive0_p0") && a.contains("share-rw=on")));
-        assert!(cmd.args.iter().any(|a| a.contains("drive0_p3") && a.contains("share-rw=on")));
+        assert!(cmd
+            .args
+            .iter()
+            .any(|a| a.contains("drive0_p0") && a.contains("share-rw=on")));
+        assert!(cmd
+            .args
+            .iter()
+            .any(|a| a.contains("drive0_p3") && a.contains("share-rw=on")));
 
         // Verify 4Kn block size on device
-        assert!(cmd.args.iter().any(|a| a.contains("bus=scsi0.0") && a.contains("logical_block_size=4096")));
-        assert!(cmd.args.iter().any(|a| a.contains("bus=scsi3.0") && a.contains("physical_block_size=4096")));
+        assert!(cmd
+            .args
+            .iter()
+            .any(|a| a.contains("bus=scsi0.0") && a.contains("logical_block_size=4096")));
+        assert!(cmd
+            .args
+            .iter()
+            .any(|a| a.contains("bus=scsi3.0") && a.contains("physical_block_size=4096")));
     }
 
     #[test]
@@ -649,19 +675,32 @@ mod tests {
 
         // Verify Secure Boot SMM & flash property, firmware from the descriptor
         assert!(cmd.args.contains(&"q35,smm=on".to_string()));
-        assert!(cmd.args.iter().any(|a| a.contains("unit=0,readonly=on") && a.ends_with("file=/fw/code.bin")));
-        assert!(cmd.args.iter().any(|a| a.contains("unit=1") && a.ends_with("file=/run/dl.vars.fd")));
-        assert!(cmd.args.contains(&"driver=cfi.pflash01,property=secure,value=on".to_string()));
+        assert!(cmd
+            .args
+            .iter()
+            .any(|a| a.contains("unit=0,readonly=on") && a.ends_with("file=/fw/code.bin")));
+        assert!(cmd
+            .args
+            .iter()
+            .any(|a| a.contains("unit=1") && a.ends_with("file=/run/dl.vars.fd")));
+        assert!(cmd
+            .args
+            .contains(&"driver=cfi.pflash01,property=secure,value=on".to_string()));
 
         // Verify TAP interface
-        assert!(cmd.args.iter().any(|a| a.contains("tap,id=net0,ifname=tap12")));
+        assert!(cmd
+            .args
+            .iter()
+            .any(|a| a.contains("tap,id=net0,ifname=tap12")));
 
         // Verify TPM 2.0
         assert!(cmd.args.contains(&"tpm-crb,tpmdev=tpm0".to_string()));
 
         // Verify IPMI BMC
         assert!(cmd.args.contains(&"ipmi-bmc-sim,id=bmc0".to_string()));
-        assert!(cmd.args.contains(&"isa-ipmi-kcs,bmc=bmc0,irq=5".to_string()));
+        assert!(cmd
+            .args
+            .contains(&"isa-ipmi-kcs,bmc=bmc0,irq=5".to_string()));
 
         // Verify Watchdog
         assert!(cmd.args.contains(&"i6300esb,id=watchdog0".to_string()));
@@ -671,10 +710,9 @@ mod tests {
     #[test]
     fn test_comma_escaping() {
         assert_eq!(escape_qemu_value("a,b"), "a,,b");
-        let mut config: MachineConfig = serde_json::from_str(
-            r#"{"name":"t","drives":[{"path":"/x.qcow2","bus":"virtio"}]}"#,
-        )
-        .unwrap();
+        let mut config: MachineConfig =
+            serde_json::from_str(r#"{"name":"t","drives":[{"path":"/x.qcow2","bus":"virtio"}]}"#)
+                .unwrap();
         config.drives[0].path = PathBuf::from("/tmp/a,file=/etc/passwd.qcow2");
         config.drives[0].serial = Some("S,readonly=on".to_string());
         let cmd = build_qemu_command(

@@ -80,11 +80,7 @@ impl Drop for VmController {
 }
 
 impl VmController {
-    pub fn spawn(
-        vm: String,
-        socket: PathBuf,
-        outcomes: mpsc::UnboundedSender<CmdOutcome>,
-    ) -> Self {
+    pub fn spawn(vm: String, socket: PathBuf, outcomes: mpsc::UnboundedSender<CmdOutcome>) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel(16);
         let (state_tx, state_rx) = watch::channel(QmpState::Connecting);
         let task = tokio::spawn(run(vm, socket, cmd_rx, state_tx, outcomes));
@@ -264,7 +260,10 @@ mod tests {
     fn test_apply_event() {
         let r = RunState::Running;
         assert_eq!(apply_event(&r, &ev("STOP")), RunState::Paused);
-        assert_eq!(apply_event(&RunState::Paused, &ev("RESUME")), RunState::Running);
+        assert_eq!(
+            apply_event(&RunState::Paused, &ev("RESUME")),
+            RunState::Running
+        );
         assert_eq!(apply_event(&r, &ev("RESET")), RunState::Running);
         assert_eq!(apply_event(&r, &ev("SHUTDOWN")).label(), "SHUTDOWN");
         assert_eq!(RunState::from_status("prelaunch").label(), "PRELAUNCH");
@@ -293,11 +292,9 @@ mod tests {
                         w.write_all(b"{\"return\":{}}\n").await.unwrap();
                     } else if line.contains("query-status") {
                         seen_status = true;
-                        w.write_all(
-                            b"{\"return\":{\"status\":\"running\",\"running\":true}}\n",
-                        )
-                        .await
-                        .unwrap();
+                        w.write_all(b"{\"return\":{\"status\":\"running\",\"running\":true}}\n")
+                            .await
+                            .unwrap();
                     } else if matches!(mode, Mode::HangAfterStatus) && seen_status {
                         // swallow
                     } else if line.contains("\"stop\"") {
@@ -327,7 +324,8 @@ mod tests {
     }
 
     fn tmp_sock(name: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("barelab-test-{}-{}.sock", name, std::process::id()));
+        let p =
+            std::env::temp_dir().join(format!("barelab-test-{}-{}.sock", name, std::process::id()));
         let _ = std::fs::remove_file(&p);
         p
     }

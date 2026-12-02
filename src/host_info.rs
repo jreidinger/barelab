@@ -37,7 +37,9 @@ fn collect() -> HostInfo {
 /// consumers never observe an empty placeholder. The task ends when every receiver
 /// has been dropped.
 pub async fn spawn() -> HostInfoRx {
-    let initial = tokio::task::spawn_blocking(collect).await.unwrap_or_default();
+    let initial = tokio::task::spawn_blocking(collect)
+        .await
+        .unwrap_or_default();
     let (tx, rx) = watch::channel(Arc::new(initial));
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(REFRESH_INTERVAL);

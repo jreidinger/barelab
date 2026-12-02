@@ -239,7 +239,10 @@ pub fn validate_vm_name(name: &str) -> Result<(), String> {
         return Err("VM Name cannot be empty.".to_string());
     }
     if name.len() > MAX_VM_NAME_LEN {
-        return Err(format!("VM Name must be at most {} characters.", MAX_VM_NAME_LEN));
+        return Err(format!(
+            "VM Name must be at most {} characters.",
+            MAX_VM_NAME_LEN
+        ));
     }
     if name.starts_with('.') || name.starts_with('-') {
         return Err("VM Name must not start with '.' or '-'.".to_string());
@@ -248,9 +251,7 @@ pub fn validate_vm_name(name: &str) -> Result<(), String> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     {
-        return Err(
-            "VM Name may only contain letters, digits, '-', '_' and '.'.".to_string(),
-        );
+        return Err("VM Name may only contain letters, digits, '-', '_' and '.'.".to_string());
     }
     Ok(())
 }
@@ -318,7 +319,11 @@ impl MachineConfig {
         let tmp_path = PathBuf::from(tmp_name);
         let io_err = |path: &Path, action: &'static str| {
             let path = path.to_path_buf();
-            move |source| ConfigError::Io { path, action, source }
+            move |source| ConfigError::Io {
+                path,
+                action,
+                source,
+            }
         };
         fs::write(&tmp_path, content).map_err(io_err(&tmp_path, "write"))?;
         if let Err(e) = fs::rename(&tmp_path, path_ref) {
@@ -378,7 +383,17 @@ mod tests {
         for ok in ["a", "test-vm", "vm_1.2", "A9"] {
             assert!(validate_vm_name(ok).is_ok(), "{ok}");
         }
-        for bad in ["", "../x", "a/b", ".hidden", "-x", "a b", "a,b", "é", &"x".repeat(41)] {
+        for bad in [
+            "",
+            "../x",
+            "a/b",
+            ".hidden",
+            "-x",
+            "a b",
+            "a,b",
+            "é",
+            &"x".repeat(41),
+        ] {
             assert!(validate_vm_name(bad).is_err(), "{bad}");
         }
     }

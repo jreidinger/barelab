@@ -166,11 +166,7 @@ impl PortForwardModal {
 
     pub fn add_preset(&mut self, proto: Protocol, base_host: u16, guest: u16) {
         let host = self.find_next_available_host_port(base_host, proto);
-        self.rules.push(PortForward {
-            host,
-            guest,
-            proto,
-        });
+        self.rules.push(PortForward { host, guest, proto });
         self.selected_rule_index = self.rules.len();
         self.sync_form_to_selection();
         self.error_message = None;

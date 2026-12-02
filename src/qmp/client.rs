@@ -112,7 +112,10 @@ impl QmpClient {
                 .await
                 .map_err(|_| QmpError::StreamClosed("write error during command"))?;
             loop {
-                match self.read_message("closed waiting for command response").await? {
+                match self
+                    .read_message("closed waiting for command response")
+                    .await?
+                {
                     QmpMessage::Response { return_value } => return Ok(return_value),
                     QmpMessage::Error { error } => {
                         return Err(QmpError::CommandFailed {
@@ -120,9 +123,9 @@ impl QmpClient {
                             details: format!("{:?}", error),
                         })
                     }
-                    QmpMessage::Event { event, data } => {
-                        self.pending_events.push_back(QmpEvent { name: event, data })
-                    }
+                    QmpMessage::Event { event, data } => self
+                        .pending_events
+                        .push_back(QmpEvent { name: event, data }),
                     QmpMessage::Greeting { .. } => {}
                 }
             }

@@ -383,5 +383,5 @@ mod tests {
         assert_eq!(modal.selected_drive_index, modal.drives.len());
         assert_eq!(modal.editing_drive_index, None);
         assert!(modal.input_path.is_empty());
-        }
+    }
 }

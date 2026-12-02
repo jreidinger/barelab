@@ -39,7 +39,11 @@ impl NetworkFocus {
         let idx = all.iter().position(|f| f == self).unwrap_or(0);
         let mut prev_idx = if idx == 0 { all.len() - 1 } else { idx - 1 };
         if !is_tap && all[prev_idx] == NetworkFocus::InputTapIfname {
-            prev_idx = if prev_idx == 0 { all.len() - 1 } else { prev_idx - 1 };
+            prev_idx = if prev_idx == 0 {
+                all.len() - 1
+            } else {
+                prev_idx - 1
+            };
         }
         all[prev_idx]
     }
@@ -238,22 +242,25 @@ mod tests {
 
     #[test]
     fn test_network_manager_edit_nic() {
-        let mut modal = NetworkManagerModal::new(vec![
-            NetworkConfig {
-                enabled: true,
-                network_type: NetworkType::User,
-                tap_ifname: None,
-                mac: None,
-                model: "virtio-net-pci".to_string(),
-            },
-            NetworkConfig {
-                enabled: true,
-                network_type: NetworkType::User,
-                tap_ifname: None,
-                mac: None,
-                model: "e1000e".to_string(),
-            },
-        ], vec!["tap0".to_string()]);
+        let mut modal = NetworkManagerModal::new(
+            vec![
+                NetworkConfig {
+                    enabled: true,
+                    network_type: NetworkType::User,
+                    tap_ifname: None,
+                    mac: None,
+                    model: "virtio-net-pci".to_string(),
+                },
+                NetworkConfig {
+                    enabled: true,
+                    network_type: NetworkType::User,
+                    tap_ifname: None,
+                    mac: None,
+                    model: "e1000e".to_string(),
+                },
+            ],
+            vec!["tap0".to_string()],
+        );
 
         assert_eq!(modal.networks.len(), 2);
 

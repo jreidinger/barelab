@@ -60,7 +60,11 @@ impl FormField {
         let idx = all.iter().position(|f| f == self).unwrap_or(0);
         let mut prev_idx = if idx == 0 { all.len() - 1 } else { idx - 1 };
         if !has_user_nat && all[prev_idx] == FormField::PortForwards {
-            prev_idx = if prev_idx == 0 { all.len() - 1 } else { prev_idx - 1 };
+            prev_idx = if prev_idx == 0 {
+                all.len() - 1
+            } else {
+                prev_idx - 1
+            };
         }
         all[prev_idx]
     }
@@ -96,10 +100,17 @@ const GIB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DiskAction {
-    Create { size_gib: u64 },
-    Grow { size_gib: u64 },
+    Create {
+        size_gib: u64,
+    },
+    Grow {
+        size_gib: u64,
+    },
     Keep,
-    Shrink { current_gib: u64, requested_gib: u64 },
+    Shrink {
+        current_gib: u64,
+        requested_gib: u64,
+    },
 }
 
 /// Decide what to do with a disk. `requested_gib == None` means "no opinion":
@@ -108,14 +119,19 @@ pub enum DiskAction {
 /// Sizes are compared on the exact virtual size (not allocated file size).
 pub fn plan_disk_action(requested_gib: Option<u64>, current_bytes: Option<u64>) -> DiskAction {
     match (requested_gib, current_bytes) {
-        (r, None) => DiskAction::Create { size_gib: r.unwrap_or(20) },
+        (r, None) => DiskAction::Create {
+            size_gib: r.unwrap_or(20),
+        },
         (None, Some(_)) => DiskAction::Keep,
         (Some(r), Some(cur)) => {
             let cur_gib = cur / GIB; // floor: matches what the UI displays
             if r.saturating_mul(GIB) > cur {
                 DiskAction::Grow { size_gib: r }
             } else if r < cur_gib {
-                DiskAction::Shrink { current_gib: cur_gib, requested_gib: r }
+                DiskAction::Shrink {
+                    current_gib: cur_gib,
+                    requested_gib: r,
+                }
             } else {
                 DiskAction::Keep
             }
@@ -293,7 +309,9 @@ impl CreateVmForm {
                 }
             }
 
-            if pf.proto == crate::config::Protocol::Tcp && std::net::TcpListener::bind(("127.0.0.1", pf.host)).is_err() {
+            if pf.proto == crate::config::Protocol::Tcp
+                && std::net::TcpListener::bind(("127.0.0.1", pf.host)).is_err()
+            {
                 return Some(format!("Host port {} is already in use on host", pf.host));
             }
         }
@@ -309,7 +327,10 @@ impl CreateVmForm {
             .filter_map(|d| {
                 let cur = crate::tui::storage_manager::get_disk_virtual_size_bytes(&d.path);
                 match plan_disk_action(d.size_gib, cur) {
-                    DiskAction::Shrink { current_gib, requested_gib } => Some(format!(
+                    DiskAction::Shrink {
+                        current_gib,
+                        requested_gib,
+                    } => Some(format!(
                         "{} {}G -> {}G",
                         d.path.file_name().unwrap_or_default().to_string_lossy(),
                         current_gib,
@@ -360,10 +381,8 @@ impl CreateVmForm {
 
     pub fn uefi_missing_warning(&self) -> Option<String> {
         if self.firmware != Firmware::Bios
-            && crate::qemu::firmware::find_uefi_firmware(
-                self.firmware == Firmware::UefiSecureBoot,
-            )
-            .is_none()
+            && crate::qemu::firmware::find_uefi_firmware(self.firmware == Firmware::UefiSecureBoot)
+                .is_none()
         {
             Some("⚠ OVMF missing on host (install 'qemu-ovmf-x86_64' or use BIOS)".to_string())
         } else {
@@ -632,7 +651,10 @@ impl CreateVmForm {
                         "resize",
                     )
                 }
-                DiskAction::Shrink { current_gib, requested_gib } => {
+                DiskAction::Shrink {
+                    current_gib,
+                    requested_gib,
+                } => {
                     tracing::warn!(
                         disk = %path_str, current_gib, requested_gib,
                         "Shrinking existing disk image (--shrink); guest data may be lost"
@@ -860,17 +882,32 @@ mod tests {
 
     #[test]
     fn test_plan_disk_action() {
-        assert_eq!(plan_disk_action(None, None), DiskAction::Create { size_gib: 20 });
-        assert_eq!(plan_disk_action(Some(5), None), DiskAction::Create { size_gib: 5 });
+        assert_eq!(
+            plan_disk_action(None, None),
+            DiskAction::Create { size_gib: 20 }
+        );
+        assert_eq!(
+            plan_disk_action(Some(5), None),
+            DiskAction::Create { size_gib: 5 }
+        );
         // existing disk, no size requested: leave alone (previously shrunk to 20G!)
         assert_eq!(plan_disk_action(None, Some(100 * GIB)), DiskAction::Keep);
         assert_eq!(plan_disk_action(Some(20), Some(20 * GIB)), DiskAction::Keep);
         // UI shows floor(20.5)=20; saving unchanged must not error or resize
-        assert_eq!(plan_disk_action(Some(20), Some(20 * GIB + GIB / 2)), DiskAction::Keep);
-        assert_eq!(plan_disk_action(Some(30), Some(20 * GIB)), DiskAction::Grow { size_gib: 30 });
+        assert_eq!(
+            plan_disk_action(Some(20), Some(20 * GIB + GIB / 2)),
+            DiskAction::Keep
+        );
+        assert_eq!(
+            plan_disk_action(Some(30), Some(20 * GIB)),
+            DiskAction::Grow { size_gib: 30 }
+        );
         assert_eq!(
             plan_disk_action(Some(20), Some(100 * GIB)),
-            DiskAction::Shrink { current_gib: 100, requested_gib: 20 }
+            DiskAction::Shrink {
+                current_gib: 100,
+                requested_gib: 20
+            }
         );
     }
 

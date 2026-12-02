@@ -190,10 +190,7 @@ impl App {
 
     pub fn toggle_theme(&mut self) {
         self.theme.toggle();
-        self.status_message = Some(format!(
-            "Theme switched to {:?} mode.",
-            self.theme.mode
-        ));
+        self.status_message = Some(format!("Theme switched to {:?} mode.", self.theme.mode));
     }
 
     pub fn open_create_vm(&mut self) {
@@ -348,8 +345,10 @@ impl App {
                         self.status_message = Some(format!("Created VM '{}' successfully.", name));
                     }
                     crate::tui::create_vm::WizardMode::Edit { original_name } => {
-                        if let Some(vm) =
-                            self.vms.iter_mut().find(|v| &v.config.name == original_name)
+                        if let Some(vm) = self
+                            .vms
+                            .iter_mut()
+                            .find(|v| &v.config.name == original_name)
                         {
                             if vm.config.name != config.name {
                                 // Runtime paths derive from the name. The VM is stopped
@@ -373,19 +372,22 @@ impl App {
     /// QMP connections and serial history survive.
     pub fn reload_configs(&mut self) -> Result<()> {
         let (mut configs, warnings) = MachineConfig::load_all_from_dir(&self.paths.config_dir)?;
-        let selected = self.vms.get(self.selected_index).map(|v| v.config.name.clone());
+        let selected = self
+            .vms
+            .get(self.selected_index)
+            .map(|v| v.config.name.clone());
 
         // Keep VMs that still have a config, or whose process is still running
         // (dropping those would orphan QEMU).
-        self.vms.retain_mut(|vm| {
-            match configs.iter().position(|c| c.name == vm.config.name) {
+        self.vms.retain_mut(
+            |vm| match configs.iter().position(|c| c.name == vm.config.name) {
                 Some(i) => {
                     vm.config = configs.swap_remove(i);
                     true
                 }
                 None => vm.runner.is_running(),
-            }
-        });
+            },
+        );
         let paths = &self.paths;
         self.vms
             .extend(configs.into_iter().map(|c| VmState::new(c, paths)));
@@ -530,7 +532,11 @@ impl App {
     }
 
     fn handle_outcome(&mut self, outcome: CmdOutcome) {
-        let CmdOutcome { vm: name, cmd, result } = outcome;
+        let CmdOutcome {
+            vm: name,
+            cmd,
+            result,
+        } = outcome;
         if let Err(e) = &result {
             tracing::error!(vm = %name, ?cmd, error = %e, "QMP command failed");
         }

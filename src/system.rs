@@ -111,7 +111,10 @@ garbage line\n";
         assert_eq!(m.len(), 3);
         assert_eq!(
             m["tap0"],
-            InterfaceIpInfo { ip: "192.168.100.1".into(), prefix_len: 24 }
+            InterfaceIpInfo {
+                ip: "192.168.100.1".into(),
+                prefix_len: 24
+            }
         );
         assert_eq!(m["veth1"].ip, "172.17.0.1");
     }

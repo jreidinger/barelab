@@ -302,22 +302,50 @@ pub fn build_qemu_command(
             args.push(spec);
         }
 
+        // CD/DVD devices always present 2048-byte sectors on their own
+        // (and ide-cd rejects the property), so only disks get it.
+        let block_size_opt = if drive.media == DriveMedia::Disk && drive.sector_size != 512 {
+            format!(
+                ",logical_block_size={},physical_block_size={}",
+                drive.sector_size, drive.sector_size
+            )
+        } else {
+            String::new()
+        };
+
+        // NVMe multipath requires a shared subsystem (`nvme-subsys`) and a shared
+        // namespace (`nvme-ns,shared=on`). Multiple controllers attach to that
+        // subsystem and QEMU assigns them distinct `cntlid` values (0, 1, ...),
+        // allowing the guest kernel's native NVMe multipath to group them into a
+        // single `/dev/nvme0n1` head.
+        if drive.bus == DriveBus::Nvme && path_count > 1 {
+            let subsys_id = format!("nvme-subsys{}", i);
+            args.push("-device".to_string());
+            args.push(format!(
+                "nvme-subsys,id={},nqn=nqn.2019-08.org.qemu:{}",
+                subsys_id, subsys_id
+            ));
+            for p in 0..path_count {
+                args.push("-device".to_string());
+                args.push(format!(
+                    "nvme,id=nvme{}_p{},serial={},subsys={}",
+                    i, p, serial_val, subsys_id
+                ));
+            }
+            let first_ctrl = format!("nvme{}_p0", i);
+            args.push("-device".to_string());
+            args.push(format!(
+                "nvme-ns,drive={},bus={},nsid=1,shared=on{}",
+                drive_id, first_ctrl, block_size_opt
+            ));
+            continue;
+        }
+
         for p in 0..path_count {
             let drive_id = if path_count > 1 {
                 format!("{},share-rw=on", drive_id)
             } else {
                 drive_id.clone()
-            };
-
-            // CD/DVD devices always present 2048-byte sectors on their own
-            // (and ide-cd rejects the property), so only disks get it.
-            let block_size_opt = if drive.media == DriveMedia::Disk && drive.sector_size != 512 {
-                format!(
-                    ",logical_block_size={},physical_block_size={}",
-                    drive.sector_size, drive.sector_size
-                )
-            } else {
-                String::new()
             };
 
             match drive.bus {
@@ -849,5 +877,42 @@ mod tests {
         assert!(!cd.contains("block_size"), "{cd}");
         let hd = args.iter().find(|a| a.starts_with("scsi-hd,")).unwrap();
         assert!(hd.contains("logical_block_size=4096"), "{hd}");
+    }
+
+    #[test]
+    fn test_nvme_multipath_shared_subsys() {
+        let args = build(
+            &cfg(r#"{"name":"t","drives":[{
+                "path":"/nvme.qcow2",
+                "bus":"nvme",
+                "paths":3,
+                "sector_size":4096,
+                "serial":"NVME-MP"
+            }]}"#),
+            None,
+        );
+
+        assert!(args.contains(&"nvme-subsys,id=nvme-subsys0,nqn=nqn.2019-08.org.qemu:nvme-subsys0".to_string()));
+        assert!(args.contains(&"nvme,id=nvme0_p0,serial=NVME-MP,subsys=nvme-subsys0".to_string()));
+        assert!(args.contains(&"nvme,id=nvme0_p1,serial=NVME-MP,subsys=nvme-subsys0".to_string()));
+        assert!(args.contains(&"nvme,id=nvme0_p2,serial=NVME-MP,subsys=nvme-subsys0".to_string()));
+        assert!(args.contains(&"nvme-ns,drive=drive0,bus=nvme0_p0,nsid=1,shared=on,logical_block_size=4096,physical_block_size=4096".to_string()));
+    }
+
+    #[test]
+    fn test_nvme_single_path_controller() {
+        let args = build(
+            &cfg(r#"{"name":"t","drives":[{
+                "path":"/nvme.qcow2",
+                "bus":"nvme",
+                "paths":1,
+                "sector_size":512
+            }]}"#),
+            None,
+        );
+
+        assert!(!args.iter().any(|a| a.contains("nvme-subsys")));
+        assert!(!args.iter().any(|a| a.contains("nvme-ns")));
+        assert!(args.contains(&"nvme,drive=drive0,serial=nvme0".to_string()));
     }
 }

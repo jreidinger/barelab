@@ -72,7 +72,14 @@ pub fn build_qemu_command(
             escape_qemu_path(&fw.code)
         ));
 
-        let has_overlay = config.drives.iter().any(|d| d.overlay);
+        // NVRAM is ephemeral only if nothing else persists either: every writable
+        // disk is an overlay. A persistent install disk must keep its boot entries.
+        let mut writable = config
+            .drives
+            .iter()
+            .filter(|d| d.media == DriveMedia::Disk && !d.readonly)
+            .peekable();
+        let has_overlay = writable.peek().is_some() && writable.all(|d| d.overlay);
         let mut vars_spec = format!(
             "if=pflash,format=raw,unit=1,file={}",
             escape_qemu_path(vars_path)
@@ -221,8 +228,8 @@ pub fn build_qemu_command(
     // Storage / Drives
     let mut has_scsi_controllers = 0;
     let mut has_usb_controller = false;
-    let mut has_ahci_controller = false;
-    let mut sata_port_counter = 0;
+    let mut sata_ports_used = 0usize;
+    let mut ide_ports_used = 0usize;
 
     for (i, drive) in config.drives.iter().enumerate() {
         let media_str = match drive.media {
@@ -293,34 +300,30 @@ pub fn build_qemu_command(
                     args.push("-device".to_string());
                     args.push(dev_spec);
                 }
-                DriveBus::Sata => {
-                    if !has_ahci_controller {
-                        args.push("-device".to_string());
-                        args.push("ahci,id=ahci0".to_string());
-                        has_ahci_controller = true;
-                    }
+                DriveBus::Sata | DriveBus::Ide => {
+                    // Every AHCI port holds one device. IDE uses the six ports of q35's
+                    // built-in ICH9 controller (`ide.N`); SATA, and IDE beyond six, gets
+                    // extra `ahci` controllers with six ports each.
+                    let bus = if drive.bus == DriveBus::Ide && ide_ports_used < 6 {
+                        ide_ports_used += 1;
+                        format!("ide.{}", ide_ports_used - 1)
+                    } else {
+                        let ctrl = sata_ports_used / 6;
+                        if sata_ports_used.is_multiple_of(6) {
+                            args.push("-device".to_string());
+                            args.push(format!("ahci,id=ahci{}", ctrl));
+                        }
+                        sata_ports_used += 1;
+                        format!("ahci{}.{}", ctrl, (sata_ports_used - 1) % 6)
+                    };
                     let dev_type = match drive.media {
                         DriveMedia::Disk => "ide-hd",
                         DriveMedia::Cdrom => "ide-cd",
                     };
-                    let port = sata_port_counter % 6;
-                    sata_port_counter += 1;
                     let mut dev_spec = format!(
-                        "{},bus=ahci0.{},drive={}{}",
-                        dev_type, port, drive_id, block_size_opt
+                        "{},bus={},drive={}{}",
+                        dev_type, bus, drive_id, block_size_opt
                     );
-                    if !serial_val.is_empty() {
-                        dev_spec.push_str(&format!(",serial={}", serial_val));
-                    }
-                    args.push("-device".to_string());
-                    args.push(dev_spec);
-                }
-                DriveBus::Ide => {
-                    let dev_type = match drive.media {
-                        DriveMedia::Disk => "ide-hd",
-                        DriveMedia::Cdrom => "ide-cd",
-                    };
-                    let mut dev_spec = format!("{},drive={}{}", dev_type, drive_id, block_size_opt);
                     if !serial_val.is_empty() {
                         dev_spec.push_str(&format!(",serial={}", serial_val));
                     }
@@ -409,8 +412,8 @@ pub fn build_qemu_command(
     if config.watchdog {
         args.push("-device".to_string());
         args.push("i6300esb,id=watchdog0".to_string());
-        args.push("-watchdog-action".to_string());
-        args.push("reset".to_string());
+        args.push("-action".to_string());
+        args.push("watchdog=reset".to_string());
     }
 
     QemuCommand { program, args }
@@ -704,7 +707,7 @@ mod tests {
 
         // Verify Watchdog
         assert!(cmd.args.contains(&"i6300esb,id=watchdog0".to_string()));
-        assert!(cmd.args.contains(&"reset".to_string()));
+        assert!(cmd.args.contains(&"watchdog=reset".to_string()));
     }
 
     #[test]
@@ -728,5 +731,66 @@ mod tests {
         assert!(joined.contains("file=/tmp/a,,file=/etc/passwd.qcow2,if=none"));
         assert!(joined.contains("serial=S,,readonly=on"));
         assert!(joined.contains("path=/tmp/q,,.sock"));
+    }
+
+    fn cfg(json: &str) -> MachineConfig {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn build(config: &MachineConfig, uefi: Option<&UefiFirmware>) -> Vec<String> {
+        let p = Path::new("/run/x");
+        build_qemu_command(config, p, p, Path::new("/run/v.fd"), p, p, uefi).args
+    }
+
+    #[test]
+    fn test_ahci_ports_never_collide() {
+        let drives: Vec<String> = (0..8)
+            .map(|i| format!(r#"{{"path":"/s{i}","bus":"sata"}}"#))
+            .chain((0..7).map(|i| format!(r#"{{"path":"/i{i}","bus":"ide"}}"#)))
+            .collect();
+        let args = build(
+            &cfg(&format!(
+                r#"{{"name":"t","drives":[{}]}}"#,
+                drives.join(",")
+            )),
+            None,
+        );
+        let buses: Vec<&str> = args
+            .iter()
+            .filter_map(|a| a.split(",bus=").nth(1))
+            .map(|rest| rest.split(',').next().unwrap())
+            .collect();
+        assert_eq!(buses.len(), 15);
+        let unique: std::collections::HashSet<_> = buses.iter().collect();
+        assert_eq!(unique.len(), 15, "duplicate AHCI port in {:?}", buses);
+        assert!(buses.contains(&"ahci1.1")); // 8th SATA disk on a second controller
+        assert!(buses.contains(&"ide.5"));
+        assert!(buses.contains(&"ahci1.2")); // 7th IDE disk spills to AHCI
+        assert_eq!(args.iter().filter(|a| a.starts_with("ahci,id=")).count(), 2);
+    }
+
+    #[test]
+    fn test_nvram_snapshot_only_when_everything_is_ephemeral() {
+        let fw = UefiFirmware {
+            code: "/c".into(),
+            vars_template: "/v".into(),
+            requires_smm: false,
+        };
+        let vars = |json: &str| {
+            build(&cfg(json), Some(&fw))
+                .into_iter()
+                .find(|a| a.contains("unit=1"))
+                .unwrap()
+        };
+        let mixed = vars(
+            r#"{"name":"t","firmware":"uefi","drives":[
+            {"path":"/os.qcow2"},{"path":"/scratch.qcow2","overlay":true}]}"#,
+        );
+        assert!(!mixed.contains("snapshot=on"), "{mixed}");
+        let all = vars(
+            r#"{"name":"t","firmware":"uefi","drives":[
+            {"path":"/os.qcow2","overlay":true},{"path":"/iso","media":"cdrom"}]}"#,
+        );
+        assert!(all.contains("snapshot=on"), "{all}");
     }
 }

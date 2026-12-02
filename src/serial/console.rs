@@ -1,35 +1,51 @@
+//! Guest serial console backed by a terminal emulator.
+//!
+//! Guest output is fed into a `vt100` parser that keeps a screen grid plus
+//! scrollback. This is what makes full-screen programs (GRUB menu and editor,
+//! installers, `less`, `vi`) render correctly: they position the cursor with
+//! escape sequences instead of printing plain lines.
+
 use anyhow::{Context, Result};
-use std::collections::VecDeque;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::UnixStream;
+use tokio::sync::Notify;
 
-const MAX_HISTORY_LINES: usize = 1000;
+const SCROLLBACK_ROWS: usize = 5000;
+
+/// Guests on a serial line can't learn the terminal size and assume 80x24, so the
+/// emulated screen is never smaller than that.
+pub const MIN_COLS: u16 = 80;
+pub const MIN_ROWS: u16 = 24;
+
+/// Signalled whenever any console receives output, so the UI can redraw
+/// immediately instead of waiting for its next tick.
+pub static SERIAL_ACTIVITY: Notify = Notify::const_new();
 
 #[derive(Clone)]
 pub struct SerialConsole {
-    lines: Arc<Mutex<VecDeque<String>>>,
+    term: Arc<Mutex<vt100::Parser>>,
     writer: Arc<tokio::sync::Mutex<Option<OwnedWriteHalf>>>,
     /// True while a connect/read task is alive, so reconnects never create a second reader.
     active: Arc<AtomicBool>,
 }
 
-fn push_line(lines: &Mutex<VecDeque<String>>, raw: &str) {
-    let cleaned = strip_ansi_escapes(raw);
-    let mut lines = lines.lock().unwrap();
-    if lines.len() >= MAX_HISTORY_LINES {
-        lines.pop_front();
-    }
-    lines.push_back(cleaned);
+fn new_parser(rows: u16, cols: u16) -> vt100::Parser {
+    vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK_ROWS)
+}
+
+fn nz(v: u16) -> NonZeroU16 {
+    NonZeroU16::new(v).unwrap_or(NonZeroU16::MIN)
 }
 
 impl SerialConsole {
     pub fn new() -> Self {
         Self {
-            lines: Arc::new(Mutex::new(VecDeque::new())),
+            term: Arc::new(Mutex::new(new_parser(MIN_ROWS, MIN_COLS))),
             writer: Arc::new(tokio::sync::Mutex::new(None)),
             active: Arc::new(AtomicBool::new(false)),
         }
@@ -40,7 +56,7 @@ impl SerialConsole {
         self.active.load(Ordering::Acquire)
     }
 
-    /// Connect in the background and pump output into the history buffer until the
+    /// Connect in the background and feed output into the emulator until the
     /// peer closes. No-op if a session is already active.
     pub fn spawn_connect(&self, socket_path: PathBuf) {
         if self.active.swap(true, Ordering::AcqRel) {
@@ -63,26 +79,20 @@ impl SerialConsole {
         let (mut reader, writer) = stream.into_split();
         *self.writer.lock().await = Some(writer);
 
-        let mut buf = [0u8; 1024];
-        let mut current_line = String::new();
+        let mut buf = [0u8; 4096];
         loop {
             let n = reader.read(&mut buf).await?;
             if n == 0 {
-                break;
+                return Ok(());
             }
-            for &b in &buf[..n] {
-                if b == b'\n' {
-                    push_line(&self.lines, &current_line);
-                    current_line.clear();
-                } else if b != b'\r' {
-                    current_line.push(b as char);
-                }
-            }
+            self.feed(&buf[..n]);
         }
-        if !current_line.is_empty() {
-            push_line(&self.lines, &current_line);
-        }
-        Ok(())
+    }
+
+    /// Feed raw guest output into the emulator.
+    pub fn feed(&self, bytes: &[u8]) {
+        self.term.lock().unwrap().process(bytes);
+        SERIAL_ACTIVITY.notify_one();
     }
 
     pub async fn write_bytes(&self, bytes: &[u8]) -> Result<()> {
@@ -94,14 +104,21 @@ impl SerialConsole {
         Ok(())
     }
 
-    pub fn get_lines(&self) -> Vec<String> {
-        let lines = self.lines.lock().unwrap();
-        lines.iter().cloned().collect()
+    /// Lock the emulator for rendering (resize, scrollback, cell access).
+    pub fn terminal(&self) -> MutexGuard<'_, vt100::Parser> {
+        self.term.lock().unwrap()
     }
 
+    /// Whether the guest switched arrow keys to "application" mode (`ESC O A`).
+    pub fn application_cursor(&self) -> bool {
+        self.term.lock().unwrap().screen().application_cursor()
+    }
+
+    /// Drop screen contents and scrollback, keeping the current size.
     pub fn clear(&self) {
-        let mut lines = self.lines.lock().unwrap();
-        lines.clear();
+        let mut term = self.term.lock().unwrap();
+        let (rows, cols) = term.screen().size();
+        *term = new_parser(rows.get(), cols.get());
     }
 }
 
@@ -111,62 +128,40 @@ impl Default for SerialConsole {
     }
 }
 
-pub fn strip_ansi_escapes(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if let Some(&next) = chars.peek() {
-                if next == '[' {
-                    // CSI sequence: \x1b\[ [0-9;?]* [A-Za-z~]
-                    chars.next();
-                    while let Some(&ch) = chars.peek() {
-                        chars.next();
-                        if ch.is_ascii_alphabetic() || ch == '~' {
-                            break;
-                        }
-                    }
-                } else if next == ']' {
-                    // OSC sequence: \x1b\] ... (\x07 | \x1b\\)
-                    chars.next();
-                    while let Some(ch) = chars.next() {
-                        if ch == '\x07' || (ch == '\x1b' && chars.peek() == Some(&'\\')) {
-                            if ch == '\x1b' {
-                                chars.next();
-                            }
-                            break;
-                        }
-                    }
-                } else if next == '(' || next == ')' || next == '#' {
-                    chars.next();
-                    chars.next();
-                } else {
-                    chars.next();
-                }
-            }
-        } else if c.is_control() && c != '\t' {
-            continue;
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn row(c: &SerialConsole, r: u16) -> String {
+        let term = c.terminal();
+        let (_, cols) = term.screen().size();
+        let row = term
+            .screen()
+            .rows(0, cols.get())
+            .nth(r as usize)
+            .unwrap_or_default();
+        row
+    }
+
     #[test]
-    fn test_strip_ansi_escapes() {
-        let raw = "\x1b[2J\x1b[0;0HBooting openSUSE...\x1b[0m";
-        assert_eq!(strip_ansi_escapes(raw), "Booting openSUSE...");
+    fn test_cursor_positioning_and_utf8() {
+        let c = SerialConsole::new();
+        // Clear screen, draw at row 3 col 5, then overwrite the start of the line
+        // with a carriage return; split a multibyte char across two writes.
+        let data = "\x1b[2J\x1b[3;5Hmenu ─│é\r>>".as_bytes();
+        c.feed(&data[..15]);
+        c.feed(&data[15..]);
+        assert_eq!(row(&c, 2), ">>  menu ─│é");
+        assert_eq!(row(&c, 0), "");
+    }
 
-        let color = "\x1b[1;32mWelcome to Linux\x1b[0m";
-        assert_eq!(strip_ansi_escapes(color), "Welcome to Linux");
-
-        let control_chars = "Hello\x00\x08World\t!";
-        assert_eq!(strip_ansi_escapes(control_chars), "HelloWorld\t!");
+    #[test]
+    fn test_clear_keeps_size() {
+        let c = SerialConsole::new();
+        c.terminal().set_size(nz(30), nz(100));
+        c.feed(b"hello");
+        c.clear();
+        assert_eq!(row(&c, 0), "");
+        assert_eq!(c.terminal().screen().size(), (nz(30), nz(100)));
     }
 }

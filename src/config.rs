@@ -79,7 +79,7 @@ fn default_drive_bus() -> DriveBus {
     DriveBus::Virtio
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     #[default]
@@ -272,6 +272,46 @@ impl MachineConfig {
                 "vcpu must be > 0 and memory_mib at least 128".to_string(),
             ));
         }
+        let invalid = |msg: String| Err(ConfigError::Validation(msg));
+
+        let mut host_ports = std::collections::HashSet::new();
+        for pf in &self.port_forwards {
+            if pf.host == 0 || pf.guest == 0 {
+                return invalid(format!(
+                    "Port forward {}->{}: ports must be 1-65535",
+                    pf.host, pf.guest
+                ));
+            }
+            if !host_ports.insert((pf.host, pf.proto)) {
+                return invalid(format!(
+                    "Host port {}/{} is forwarded more than once",
+                    pf.host, pf.proto
+                ));
+            }
+        }
+
+        for (i, d) in self.drives.iter().enumerate() {
+            if d.path.as_os_str().is_empty() {
+                return invalid(format!("Drive #{} has an empty path", i + 1));
+            }
+            if !(d.sector_size.is_power_of_two() && (512..=65536).contains(&d.sector_size)) {
+                return invalid(format!(
+                    "Drive #{}: sector_size {} must be a power of two between 512 and 65536",
+                    i + 1,
+                    d.sector_size
+                ));
+            }
+        }
+
+        // QEMU boot letters: a-b floppy, c disk, d cdrom, n-p network.
+        if let Some(order) = &self.boot_order {
+            if order.is_empty() || !order.chars().all(|c| ('a'..='p').contains(&c)) {
+                return invalid(format!(
+                    "boot_order '{}' may only contain letters a-p (c=disk, d=cdrom, n=network)",
+                    order
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -396,6 +436,39 @@ mod tests {
         ] {
             assert!(validate_vm_name(bad).is_err(), "{bad}");
         }
+    }
+
+    fn invalid(json: &str) -> bool {
+        serde_json::from_str::<MachineConfig>(json)
+            .unwrap()
+            .validate()
+            .is_err()
+    }
+
+    #[test]
+    fn test_validate_structure() {
+        assert!(!invalid(
+            r#"{"name":"a","boot_order":"dcn","drives":[{"path":"/x","sector_size":4096}],
+                "port_forwards":[{"host":2222,"guest":22},{"host":2222,"guest":22,"proto":"udp"}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","port_forwards":[{"host":0,"guest":22}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","port_forwards":[{"host":1,"guest":0}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","port_forwards":[{"host":2222,"guest":22},{"host":2222,"guest":80}]}"#
+        ));
+        assert!(invalid(r#"{"name":"a","drives":[{"path":""}]}"#));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","sector_size":1000}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","sector_size":256}]}"#
+        ));
+        assert!(invalid(r#"{"name":"a","boot_order":"cz"}"#));
+        assert!(invalid(r#"{"name":"a","boot_order":""}"#));
     }
 
     #[test]

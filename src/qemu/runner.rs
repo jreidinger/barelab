@@ -24,6 +24,9 @@ pub struct QemuRunner {
     pub tpm_dir: PathBuf,
     pub child: Option<Child>,
     pub swtpm_child: Option<Child>,
+    /// Failure reason shown as `FAILED (...)`. While QEMU runs, the stderr reader keeps
+    /// the latest stderr line here; it only counts as an error if QEMU then exits
+    /// unsuccessfully (a clean exit clears it).
     pub last_error: Arc<Mutex<Option<String>>>,
     pub last_command: Arc<Mutex<Option<String>>>,
 }
@@ -100,13 +103,20 @@ impl QemuRunner {
             match child.try_wait() {
                 Ok(None) => true,
                 Ok(Some(status)) => {
-                    let err = self.last_error.lock().unwrap().clone();
+                    let mut last_error = self.last_error.lock().unwrap();
                     tracing::info!(
                         vm = %self.name,
                         ?status,
-                        last_error = ?err,
+                        last_stderr = ?*last_error,
                         "QEMU process exited"
                     );
+                    if status.success() {
+                        // Clean shutdown: earlier stderr lines were just warnings.
+                        *last_error = None;
+                    } else if last_error.is_none() {
+                        *last_error = Some(format!("QEMU exited with {}", status));
+                    }
+                    drop(last_error);
                     self.child = None;
                     // swtpm terminates on its own (ctrl `terminate`); tokio reaps it.
                     self.swtpm_child = None;
@@ -360,6 +370,7 @@ impl QemuRunner {
         }
         self.kill_swtpm().await;
         *self.last_command.lock().unwrap() = None;
+        *self.last_error.lock().unwrap() = None;
         let _ = fs::remove_file(&self.pid_file);
         let _ = fs::remove_file(&self.qmp_socket);
         let _ = fs::remove_file(&self.serial_socket);

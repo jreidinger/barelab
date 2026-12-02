@@ -19,6 +19,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-journald = "0.3"
 libc = "0.2"
+vt100 = "0.18"
 
 # Any panic (also in background tasks) restores the terminal via the ratatui
 # hook and then exits, instead of leaving a half-dead TUI behind.

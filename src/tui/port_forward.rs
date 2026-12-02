@@ -1,5 +1,4 @@
 use crate::config::{MachineConfig, PortForward, Protocol};
-use std::net::TcpListener;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PfFocus {
@@ -114,7 +113,7 @@ impl PortForwardModal {
             });
 
             let host_bound = if proto == Protocol::Tcp {
-                TcpListener::bind(("127.0.0.1", candidate)).is_err()
+                crate::system::tcp_port_in_use(candidate)
             } else {
                 false
             };
@@ -148,7 +147,7 @@ impl PortForwardModal {
             }
         }
 
-        if proto == Protocol::Tcp && TcpListener::bind(("127.0.0.1", port)).is_err() {
+        if proto == Protocol::Tcp && crate::system::tcp_port_in_use(port) {
             return Some(format!("Host port {} is already in use on host", port));
         }
 

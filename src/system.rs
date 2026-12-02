@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub fn host_cpu_cores() -> usize {
     std::thread::available_parallelism()
@@ -41,6 +43,24 @@ pub fn list_host_tap_devices() -> Vec<String> {
         taps.push("tap0".to_string());
     }
     taps
+}
+
+const PORT_PROBE_TTL: Duration = Duration::from_secs(2);
+
+/// True if something already listens on 127.0.0.1:`port` (TCP). Results are cached
+/// for a couple of seconds because the forms call this on every frame.
+pub fn tcp_port_in_use(port: u16) -> bool {
+    static CACHE: Mutex<Option<HashMap<u16, (Instant, bool)>>> = Mutex::new(None);
+    let mut guard = CACHE.lock().unwrap();
+    let cache = guard.get_or_insert_with(HashMap::new);
+    if let Some(&(at, in_use)) = cache.get(&port) {
+        if at.elapsed() < PORT_PROBE_TTL {
+            return in_use;
+        }
+    }
+    let in_use = std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
+    cache.insert(port, (Instant::now(), in_use));
+    in_use
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

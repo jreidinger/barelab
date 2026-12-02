@@ -147,7 +147,7 @@ pub fn next_available_ssh_port(existing_machines: &[MachineConfig]) -> u16 {
                 .iter()
                 .any(|pf| pf.host == candidate && pf.proto == crate::config::Protocol::Tcp)
         });
-        let is_bound_on_host = std::net::TcpListener::bind(("127.0.0.1", candidate)).is_err();
+        let is_bound_on_host = crate::system::tcp_port_in_use(candidate);
 
         if !is_taken_by_vm && !is_bound_on_host {
             return candidate;
@@ -168,7 +168,7 @@ pub fn next_available_spice_port(existing_machines: &[MachineConfig]) -> u16 {
                 .map(|s| s.enabled && s.port == candidate)
                 .unwrap_or(false)
         });
-        let is_bound_on_host = std::net::TcpListener::bind(("127.0.0.1", candidate)).is_err();
+        let is_bound_on_host = crate::system::tcp_port_in_use(candidate);
 
         if !is_taken_by_vm && !is_bound_on_host {
             return candidate;
@@ -309,9 +309,7 @@ impl CreateVmForm {
                 }
             }
 
-            if pf.proto == crate::config::Protocol::Tcp
-                && std::net::TcpListener::bind(("127.0.0.1", pf.host)).is_err()
-            {
+            if pf.proto == crate::config::Protocol::Tcp && crate::system::tcp_port_in_use(pf.host) {
                 return Some(format!("Host port {} is already in use on host", pf.host));
             }
         }
@@ -370,7 +368,7 @@ impl CreateVmForm {
             }
         }
 
-        if std::net::TcpListener::bind(("127.0.0.1", self.spice_port)).is_err() {
+        if crate::system::tcp_port_in_use(self.spice_port) {
             return Some(format!(
                 "SPICE port {} is already in use on host",
                 self.spice_port
@@ -410,16 +408,27 @@ impl CreateVmForm {
         None
     }
 
+    /// Keep the first disk named after the VM while the user types the name, but only
+    /// if it is still the auto-generated, not-yet-created default. A disk path the user
+    /// chose, or an existing image (e.g. when editing a VM), is never changed.
+    fn sync_default_disk_path(&mut self, old_name: &str, default_disks_dir: &Path) {
+        let old_default = default_disks_dir.join(format!("{}.qcow2", old_name));
+        if let Some(first_disk) = self.drives.first_mut() {
+            if first_disk.path == old_default && !old_default.exists() {
+                first_disk.path = default_disks_dir.join(format!("{}.qcow2", self.name));
+            }
+        }
+    }
+
     pub fn handle_char(&mut self, c: char, default_disks_dir: &Path) {
         match self.focused_field {
             FormField::Name => {
                 if (c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
                     && self.name.len() < crate::config::MAX_VM_NAME_LEN
                 {
+                    let old_name = self.name.clone();
                     self.name.push(c);
-                    if let Some(first_disk) = self.drives.first_mut() {
-                        first_disk.path = default_disks_dir.join(format!("{}.qcow2", self.name));
-                    }
+                    self.sync_default_disk_path(&old_name, default_disks_dir);
                 }
             }
             FormField::Vcpu => {
@@ -454,10 +463,9 @@ impl CreateVmForm {
     pub fn handle_backspace(&mut self, default_disks_dir: &Path) {
         match self.focused_field {
             FormField::Name => {
+                let old_name = self.name.clone();
                 self.name.pop();
-                if let Some(first_disk) = self.drives.first_mut() {
-                    first_disk.path = default_disks_dir.join(format!("{}.qcow2", self.name));
-                }
+                self.sync_default_disk_path(&old_name, default_disks_dir);
             }
             FormField::Vcpu => {
                 self.vcpu.pop();
@@ -946,5 +954,20 @@ mod tests {
         assert!(paths.tpm_dir("new").is_dir());
         assert!(!paths.vars_path("old").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_name_typing_keeps_custom_or_existing_disk_path() {
+        let dir = Path::new("/nonexistent-barelab-disks");
+        let mut form = CreateVmForm::new(dir, &[]);
+        form.focused_field = FormField::Name;
+        form.name = "vm".to_string();
+        form.drives[0].path = dir.join("vm.qcow2");
+        form.handle_char('2', dir);
+        assert_eq!(form.drives[0].path, dir.join("vm2.qcow2")); // default follows
+        form.drives[0].path = PathBuf::from("/data/custom.qcow2");
+        form.handle_char('3', dir);
+        form.handle_backspace(dir);
+        assert_eq!(form.drives[0].path, PathBuf::from("/data/custom.qcow2"));
     }
 }

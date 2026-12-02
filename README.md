@@ -104,8 +104,10 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 - **Safe Directory Isolation:** Default socket and state management in user-local directories (`~/.local/share/barelab/run/`) and disks in (`~/.local/share/barelab/disks/`) instead of world-writable `/tmp`.
 - **Fast Reset Ephemeral Overlays:** Set `"overlay": true` on any drive to discard writes upon VM exit using QEMU ephemeral snapshots.
 - **Dual-Mode Serial Console:**
-  - **View Mode:** Scroll and view streaming serial logs alongside VM details with automatic ANSI escape sequence sanitization (protects TUI from bootloader screen-clear codes like `\x1b[2J`).
-  - **Interactive Mode:** Send keystrokes directly to the guest over the serial socket (`Ctrl-]` or `F12` to exit).
+  - **Terminal emulation:** Guest output goes through a VT100/xterm emulator (`vt100` crate), so full-screen programs such as the GRUB menu and editor, installers, `less` or `vi` render with correct cursor positioning, colors and highlighting. There are 5000 rows of scrollback.
+  - **View Mode:** Watch the live screen and scroll back through history.
+  - **Interactive Mode:** Keystrokes go straight to the guest (`Ctrl-]` or `F12` to exit), including arrows, `Home`/`End`, `Del`, `PgUp`/`PgDn`, `F1`–`F11`, `Ctrl-<key>` and `Alt-<key>`. For example, `Ctrl-X` or `F10` boots an edited GRUB entry.
+  - **Screen size:** The emulated screen matches the view but is never smaller than 80x24, which is what serial guests assume. The title shows the size; run `stty rows R cols C` in the guest to use a larger view fully.
 - **Light & Dark Theme Engine (`t` key):** Complete high-contrast color palettes for both dark terminals and white/light background terminals. Auto-detects terminal background via `COLORFGBG` on startup, and toggles on the fly with the `t` key.
 - **SPICE Graphical Viewer:** Launch `remote-viewer` or `spicy` on demand (`g` key) for installer GUI testing with automatic viewer binary detection and shortcut inhibitor popup suppression (`SPICE_NOGRAB=1`).
 
@@ -192,11 +194,11 @@ sudo zypper in virt-viewer
 | `n` | Toggle network link state (UP / DOWN) |
 | `g` | Launch SPICE viewer (`remote-viewer` or `spicy`) |
 | `o` | Inspect full QEMU launch command line (`PgUp`/`PgDn` to scroll) |
-| `v` | View serial console logs |
+| `v` | View serial console (`↑`/`↓`, `PgUp`/`PgDn`, `Home` scroll back through history, `End` returns to the live screen, `c` clears) |
 | `i` | Enter interactive serial console |
 | `Ctrl-]` / `F12` | Exit interactive serial console |
 | `r` | Reload machine configurations |
-| `q` / `Ctrl-C` | Quit / kill application |
+| `q` / `Ctrl-C` | Quit application (in the interactive console `Ctrl-C` goes to the guest) |
 
 ### Storage, Network & Port Forwarding Managers
 

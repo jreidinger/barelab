@@ -48,6 +48,9 @@ pub enum QmpState {
     /// Not connected yet (QEMU still starting) or reconnecting.
     Connecting,
     Connected(RunState),
+    /// Connection dropped (typically QEMU exiting after a shutdown); carries the last
+    /// known run state so the UI doesn't flicker back to "starting" while retrying.
+    Disconnected(RunState),
     /// Could not reach QMP for a while; still retrying in the background.
     Lost,
 }
@@ -111,7 +114,7 @@ pub fn apply_event(state: &RunState, ev: &QmpEvent) -> RunState {
     match ev.name.as_str() {
         "STOP" => RunState::Paused,
         "RESUME" => RunState::Running,
-        "SHUTDOWN" => RunState::Other("shutdown".to_string()),
+        "SHUTDOWN" => RunState::Other("shutting down".to_string()),
         "WATCHDOG" => {
             tracing::warn!("Hardware watchdog expired: {:?}", ev.data);
             state.clone()
@@ -164,16 +167,18 @@ async fn run(
 ) {
     let mut backoff = CONNECT_BACKOFF_START;
     let mut since = Instant::now();
+    // Last run state seen on a previous connection, if any.
+    let mut last_known: Option<RunState> = None;
     loop {
         let mut client = match QmpClient::connect(&socket).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::debug!(vm = %vm, error = %e, "QMP connect failed");
                 let lost = since.elapsed() >= CONNECT_GRACE;
-                state_tx.send_replace(if lost {
-                    QmpState::Lost
-                } else {
-                    QmpState::Connecting
+                state_tx.send_replace(match (&last_known, lost) {
+                    (_, true) => QmpState::Lost,
+                    (Some(run), false) => QmpState::Disconnected(run.clone()),
+                    (None, false) => QmpState::Connecting,
                 });
                 let wait = if lost { LOST_RETRY } else { backoff };
                 backoff = (backoff * 2).min(CONNECT_BACKOFF_MAX);
@@ -235,7 +240,8 @@ async fn run(
         }
 
         // Connection dropped (QEMU exited or hung). Retry from scratch.
-        state_tx.send_replace(QmpState::Connecting);
+        state_tx.send_replace(QmpState::Disconnected(run_state.clone()));
+        last_known = Some(run_state);
         since = Instant::now();
         if !idle(backoff, &vm, &mut cmd_rx, &outcomes).await {
             return;
@@ -265,7 +271,7 @@ mod tests {
             RunState::Running
         );
         assert_eq!(apply_event(&r, &ev("RESET")), RunState::Running);
-        assert_eq!(apply_event(&r, &ev("SHUTDOWN")).label(), "SHUTDOWN");
+        assert_eq!(apply_event(&r, &ev("SHUTDOWN")).label(), "SHUTTING DOWN");
         assert_eq!(RunState::from_status("prelaunch").label(), "PRELAUNCH");
     }
 
@@ -377,7 +383,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_server_close_reports_connecting() {
+    async fn test_server_close_keeps_last_state() {
         let sock = tmp_sock("close");
         let listener = UnixListener::bind(&sock).unwrap();
         let (otx, _orx) = mpsc::unbounded_channel();
@@ -396,7 +402,7 @@ mod tests {
         wait_for(&c.state_rx, QmpState::Connected(RunState::Running)).await;
         drop(w);
         drop(lines);
-        wait_for(&c.state_rx, QmpState::Connecting).await;
+        wait_for(&c.state_rx, QmpState::Disconnected(RunState::Running)).await;
         let _ = std::fs::remove_file(sock);
     }
 }

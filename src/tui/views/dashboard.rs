@@ -746,6 +746,7 @@ pub(crate) async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('v') => {
             if !app.vms.is_empty() {
+                app.serial_scroll = 0;
                 app.active_view = ActiveView::SerialViewer;
             }
         }

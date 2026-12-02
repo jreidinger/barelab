@@ -1,5 +1,5 @@
 use anyhow::Result;
-use crossterm::event::{Event, EventStream, KeyCode, KeyModifiers};
+use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures::StreamExt;
 use ratatui::Terminal;
 use std::time::Duration;
@@ -47,8 +47,12 @@ async fn run_app<B: ratatui::backend::Backend>(
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut ticker = tokio::time::interval(Duration::from_millis(250));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut redraw = true;
     while !app.should_quit {
-        terminal.draw(|f| render(f, app))?;
+        if redraw {
+            terminal.draw(|f| render(f, app))?;
+        }
+        redraw = true;
 
         tokio::select! {
             _ = sigterm.recv() => {
@@ -63,9 +67,14 @@ async fn run_app<B: ratatui::backend::Backend>(
             }
             maybe_event = event_stream.next() => {
                 if let Some(Ok(Event::Key(key))) = maybe_event {
-                    if (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
-                        || key.code == KeyCode::Char('\x03')
-                    {
+                    if key.kind != KeyEventKind::Press {
+                        continue;
+                    }
+                    let is_ctrl_c = (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL))
+                        || key.code == KeyCode::Char('\x03');
+                    // In the interactive console Ctrl-C belongs to the guest.
+                    if is_ctrl_c && app.active_view != tui::app::ActiveView::InteractiveConsole {
                         tracing::info!("Received Ctrl-C key event, quitting");
                         app.should_quit = true;
                         break;
@@ -75,6 +84,19 @@ async fn run_app<B: ratatui::backend::Backend>(
             }
             _ = ticker.tick() => {
                 app.tick();
+            }
+            _ = serial::console::SERIAL_ACTIVITY.notified() => {
+                // Guest output: redraw right away if a console is on screen, so
+                // typed keys echo without waiting for the next tick. The short
+                // pause batches bursts (boot logs) to roughly 60 fps.
+                if !matches!(
+                    app.active_view,
+                    tui::app::ActiveView::SerialViewer | tui::app::ActiveView::InteractiveConsole
+                ) {
+                    redraw = false;
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_millis(16)).await;
             }
         }
     }

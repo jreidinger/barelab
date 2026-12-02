@@ -97,7 +97,7 @@ impl VmState {
         });
         self.status = match controller.state() {
             QmpState::Connecting => VmStatus::Starting,
-            QmpState::Connected(run) => VmStatus::Qemu(run),
+            QmpState::Connected(run) | QmpState::Disconnected(run) => VmStatus::Qemu(run),
             QmpState::Lost => VmStatus::NoQmp,
         };
 
@@ -134,6 +134,11 @@ pub struct App {
     pub nic_popup_selected: usize,
     pub status_message: Option<String>,
     pub guidance_scroll: u16,
+    /// Serial view: rows scrolled up from the bottom (0 = follow new output).
+    pub serial_scroll: u16,
+    /// Set by the serial renderer so key handling can clamp/page correctly.
+    pub serial_scroll_max: std::cell::Cell<u16>,
+    pub serial_page: std::cell::Cell<u16>,
     pub cmd_inspect_scroll: u16,
     pub theme: crate::tui::theme::Theme,
     pub should_quit: bool,
@@ -180,6 +185,9 @@ impl App {
             nic_popup_selected: 0,
             status_message,
             guidance_scroll: 0,
+            serial_scroll: 0,
+            serial_scroll_max: std::cell::Cell::new(0),
+            serial_page: std::cell::Cell::new(1),
             cmd_inspect_scroll: 0,
             theme: crate::tui::theme::Theme::auto_detect(),
             should_quit: false,

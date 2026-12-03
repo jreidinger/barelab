@@ -26,9 +26,35 @@ Why not `cockpit-machines`? It is web/browser-oriented and geared toward remote 
 
 ## Screenshots
 
-Serial console integration for testing headless setup:
+### Fleet Dashboard & Testbed Guidance
+Overview of managed virtual machines with live status, resource allocations, network link state, and the bare-metal guidance card featuring host `tc` TAP throttling commands, proxy parameters, and hardware inspection commands:
+
+![Fleet Dashboard](docs/assets/main.png)
+
+### VM Creation & Configuration Wizard
+Create and edit virtual machines with interactive form controls, hardware toggles (TPM 2.0, IPMI BMC, Watchdog), firmware selection (BIOS, UEFI, UEFI Secure Boot), and live resource validation:
+
+![VM Configuration](docs/assets/config.png)
+
+### Dedicated Storage Manager
+Manage heterogeneous storage controllers (VirtIO, SCSI, SATA, NVMe, USB, IDE), configure custom sector sizes, and configure multipath access to storage:
+
+![Storage Manager](docs/assets/storage.png)
+
+### Multi-NIC Network Manager
+Configure multiple network adapters, assign hardware models, set up isolated VLANs, and attach to host TAP interfaces:
+
+![Network Manager](docs/assets/network.png)
+
+### Serial Console & VT100 Terminal Emulation
+Integrated VT100/xterm terminal emulator with 5,000 lines of scrollback for monitoring headless OS installer and bootloader output, with full cursor positioning and ANSI escape sequence support:
 
 ![Terminal](docs/assets/terminal.gif)
+
+### Light Theme
+Built-in light theme and dark theme (toggle anytime with `t` or `T`):
+
+![Light Theme](docs/assets/light-theme.png)
 
 ## Configuration (JSON)
 

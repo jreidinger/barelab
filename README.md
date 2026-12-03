@@ -24,6 +24,12 @@ Why not `cockpit-machines`? It is web/browser-oriented and geared toward remote 
 - **Fast reset loops** for testing installers and system changes without manual cleanup using ephemeral overlays.
 - **Port Forwarding** similar to container port forwarding for easy SSH or web installer attachment.
 
+## Screenshots
+
+Serial console integration for testing headless setup:
+
+![Terminal](docs/assets/terminal.gif)
+
 ## Configuration (JSON)
 
 Machines are discovered automatically from `~/.config/barelab/machines/*.json`.

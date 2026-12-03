@@ -82,7 +82,7 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
       "bus": "scsi",
       "multipath": true,
       "sector_size": 4096,
-      "overlay": true
+      "overlay": false
     },
     {
       "path": "/var/lib/images/agama-installer.iso",
@@ -116,7 +116,7 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 - **Fleet Dashboard & Bare-Metal Guidance Card:** View all configured machines with real-time status and live testbed guidance: host `tc` TAP throttling commands, enterprise proxy boot parameters, USB flash media notes, and server hardware status.
 - **Dedicated Storage Manager (`F2` / `Enter`):** Manage an arbitrary list of storage devices across heterogeneous bus types (`VirtIO`, `SCSI`, `SATA`, `NVMe`, `USB`, `IDE`).
   - **Configurable Sector Sizes:** 512 B (classic), 2048 B (CD/DVD), 4096 B ("4K native": the guest sees 4 KiB logical and physical sectors), or 1K/8K/16K sectors on virtio, SCSI, NVMe and USB. SATA/IDE are limited to 512-byte sectors (a QEMU restriction). CD/DVD media always use 2048-byte sectors, so the setting doesn't apply to them.
-  - **Configurable N-Path Multipath SAN:** Set `Paths: [ 1..8 ]` on any disk to automatically provision dual/quad controller paths (e.g. dual/quad SCSI HBAs) with shared WWN/serial for DM-Multipath testing without manual drive duplication. All paths share one QEMU `-blockdev` node attached with `share-rw=on`. Multipath disks can't use ephemeral overlays.
+  - **Configurable N-Path Multipath SAN:** Set `Paths: [ 1..8 ]` on any disk to automatically provision dual/quad controller paths (e.g. dual/quad SCSI HBAs or emulated `nvme-subsys` controllers) with shared WWN/serial for DM-Multipath and native NVMe multipath testing without manual drive duplication. All paths share one QEMU `-blockdev` node (using `share-rw=on` for SCSI/VirtIO or shared `nvme-ns` namespace for NVMe). Multipath disks can't use ephemeral overlays.
   - **Unsupported combinations:** These are rejected when a config loads and shown as disabled (`N/A`) in the storage manager:
     - overlay on a multipath disk
     - a non-512 sector size on SATA/IDE
@@ -250,7 +250,7 @@ sudo zypper in virt-viewer
 | `+` / `-` | Change the focused value: step numbers (vCPU, RAM by powers of two, disk size, path count, SPICE port), cycle choices forwards or backwards (firmware, media, bus, sector size), flip toggles |
 | `Enter` / `Space` | Cycle a choice forward or flip a toggle (Overlay, ReadOnly, SPICE, TPM, IPMI, Watchdog). On Paths it jumps through 1 → 2 → 4 → 8 |
 | `F2` | Open interactive file picker on path inputs |
-| `Esc` | Save changes and return to VM wizard |
+| `Esc` | Discard changes and return to VM wizard (select `[Done]` or `Enter` on button to save) |
 
 ## Building & Running
 

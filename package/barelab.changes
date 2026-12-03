@@ -1,0 +1,12 @@
+-------------------------------------------------------------------
+Thu Dec 03 2026 - Josef Reidinger <jreidinger@suse.cz>
+
+- Initial package release version 0.1.0:
+  * Interactive TUI for local x86_64 QEMU VM management
+  * Declarative JSON VM definitions in ~/.config/barelab/machines/
+  * Direct QMP socket communication for non-blocking VM control
+  * Dedicated Storage Manager with N-Path Multipath SAN emulation (SCSI HBA and NVMe Subsystem)
+  * Dedicated Network Manager with live NIC link toggling and host TAP throttling
+  * Integrated VT100/xterm serial console emulation with 5000 lines of scrollback
+  * Support for UEFI/OVMF, UEFI Secure Boot with SMM, TPM 2.0 (swtpm), IPMI BMC, and hardware watchdogs
+  * High-contrast dark and light theme engine

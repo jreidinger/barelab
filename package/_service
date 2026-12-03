@@ -14,5 +14,7 @@
   <service name="set_version" mode="buildtime" />
   <service name="cargo_vendor" mode="manual">
     <param name="compression">zst</param>
+    <param name="update">false</param>
+    <param name="srcdir">barelab</param>
   </service>
 </services>

@@ -108,7 +108,7 @@ pub(crate) fn render_command_inspect_popup(frame: &mut Frame, app: &App, area: R
 
         frame.render_widget(Clear, popup_area);
 
-        let qemu_cmd = vm.runner.command_preview(&vm.config);
+        let qemu_cmd = app.cmd_inspect_text.as_deref().unwrap_or("");
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)

@@ -807,7 +807,7 @@ pub(crate) async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('o') | KeyCode::Char('O') => {
             if !app.vms.is_empty() {
-                app.active_view = ActiveView::CommandInspect;
+                app.open_command_inspect();
             }
         }
         KeyCode::Char('r') => {

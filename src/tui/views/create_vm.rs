@@ -25,12 +25,11 @@ pub(crate) fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
         .title(title)
         .style(Style::default().fg(app.theme.border_normal));
 
-    let other_machines: Vec<crate::config::MachineConfig> =
-        app.vms.iter().map(|v| v.config.clone()).collect();
+    let other_configs = app.vms.iter().map(|v| &v.config);
     let disk_conflict = form
         .disk_shrink_warning()
-        .or_else(|| form.disk_write_conflict_warning(&other_machines));
-    let port_conflict = form.port_conflict_warning(&other_machines);
+        .or_else(|| form.disk_write_conflict_warning(other_configs.clone()));
+    let port_conflict = form.port_conflict_warning(other_configs);
 
     let mut lines = Vec::new();
     let desc = match &form.mode {
@@ -193,7 +192,7 @@ pub(crate) fn render_create_vm(frame: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
-    let spice_conflict = form.spice_conflict_warning(&other_machines);
+    let spice_conflict = form.spice_conflict_warning(app.vms.iter().map(|v| &v.config));
     let spice_val = if form.spice_enabled {
         format!("YES (port {})", form.spice_port)
     } else {

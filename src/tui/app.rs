@@ -143,6 +143,7 @@ pub struct App {
     pub serial_scroll_max: std::cell::Cell<u16>,
     pub serial_page: std::cell::Cell<u16>,
     pub cmd_inspect_scroll: u16,
+    pub cmd_inspect_text: Option<String>,
     pub theme: crate::tui::theme::Theme,
     pub should_quit: bool,
     outcome_tx: mpsc::UnboundedSender<CmdOutcome>,
@@ -192,11 +193,20 @@ impl App {
             serial_scroll_max: std::cell::Cell::new(0),
             serial_page: std::cell::Cell::new(1),
             cmd_inspect_scroll: 0,
+            cmd_inspect_text: None,
             theme: crate::tui::theme::Theme::auto_detect(),
             should_quit: false,
             outcome_tx,
             outcome_rx,
         })
+    }
+
+    pub fn open_command_inspect(&mut self) {
+        if let Some(vm) = self.vms.get(self.selected_index) {
+            self.cmd_inspect_text = Some(vm.runner.command_preview(&vm.config));
+            self.cmd_inspect_scroll = 0;
+            self.active_view = ActiveView::CommandInspect;
+        }
     }
 
     pub fn toggle_theme(&mut self) {
@@ -242,6 +252,7 @@ impl App {
         if let Some(modal) = self.storage_modal.take() {
             if save {
                 self.create_form.drives = modal.drives;
+                self.create_form.refresh_disk_shrink_warning();
             }
         }
         self.active_view = ActiveView::CreateVm;

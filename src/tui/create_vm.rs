@@ -94,6 +94,7 @@ pub struct CreateVmForm {
     pub host_memory_mib: Option<u64>,
     pub mode: WizardMode,
     pub error_message: Option<String>,
+    pub cached_disk_shrink_warning: Option<String>,
 }
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -188,7 +189,7 @@ impl CreateVmForm {
         let spice_port = next_available_spice_port(existing_machines);
         let ssh_port = next_available_ssh_port(existing_machines);
 
-        Self {
+        let mut form = Self {
             name: "new-vm".to_string(),
             firmware: Firmware::Uefi,
             vcpu: "2".to_string(),
@@ -221,7 +222,10 @@ impl CreateVmForm {
             host_memory_mib,
             mode: WizardMode::Create,
             error_message: None,
-        }
+            cached_disk_shrink_warning: None,
+        };
+        form.refresh_disk_shrink_warning();
+        form
     }
 
     pub fn from_config(config: &MachineConfig) -> Self {
@@ -231,7 +235,7 @@ impl CreateVmForm {
         let spice_enabled = config.spice.as_ref().map(|s| s.enabled).unwrap_or(false);
         let spice_port = config.spice.as_ref().map(|s| s.port).unwrap_or(5900);
 
-        Self {
+        let mut form = Self {
             name: config.name.clone(),
             firmware: config.firmware.clone(),
             vcpu: config.vcpu.to_string(),
@@ -251,16 +255,22 @@ impl CreateVmForm {
                 original_name: config.name.clone(),
             },
             error_message: None,
-        }
+            cached_disk_shrink_warning: None,
+        };
+        form.refresh_disk_shrink_warning();
+        form
     }
 
-    pub fn disk_write_conflict_warning(&self, other_machines: &[MachineConfig]) -> Option<String> {
+    pub fn disk_write_conflict_warning<'a>(
+        &self,
+        other_machines: impl IntoIterator<Item = &'a MachineConfig> + Clone,
+    ) -> Option<String> {
         for drive in &self.drives {
             if drive.readonly || drive.overlay {
                 continue; // Read-only or ephemeral overlay is safe
             }
 
-            for other in other_machines {
+            for other in other_machines.clone() {
                 if let WizardMode::Edit { original_name } = &self.mode {
                     if &other.name == original_name {
                         continue; // Multiple paths inside the same VM (multipath) are permitted!
@@ -289,9 +299,12 @@ impl CreateVmForm {
             .any(|n| n.enabled && n.network_type == crate::config::NetworkType::User)
     }
 
-    pub fn port_conflict_warning(&self, other_machines: &[MachineConfig]) -> Option<String> {
+    pub fn port_conflict_warning<'a>(
+        &self,
+        other_machines: impl IntoIterator<Item = &'a MachineConfig> + Clone,
+    ) -> Option<String> {
         for pf in &self.port_forwards {
-            for other in other_machines {
+            for other in other_machines.clone() {
                 if let WizardMode::Edit { original_name } = &self.mode {
                     if &other.name == original_name {
                         continue;
@@ -316,8 +329,8 @@ impl CreateVmForm {
         None
     }
 
-    /// Warns about drives whose requested size is smaller than the existing image.
-    pub fn disk_shrink_warning(&self) -> Option<String> {
+    /// Re-evaluates disk sizing from disk headers on changes; call after modifying drives.
+    pub fn refresh_disk_shrink_warning(&mut self) {
         let shrinks: Vec<String> = self
             .drives
             .iter()
@@ -338,17 +351,26 @@ impl CreateVmForm {
                 }
             })
             .collect();
-        if shrinks.is_empty() {
+        self.cached_disk_shrink_warning = if shrinks.is_empty() {
             None
         } else {
             Some(format!(
                 "⚠ Saving will SHRINK disk(s), destroying data: {}",
                 shrinks.join(", ")
             ))
-        }
+        };
     }
 
-    pub fn spice_conflict_warning(&self, other_machines: &[MachineConfig]) -> Option<String> {
+    /// Cached warning about drives whose requested size is smaller than the existing image.
+    /// Safe for the render path: does not perform any disk I/O.
+    pub fn disk_shrink_warning(&self) -> Option<String> {
+        self.cached_disk_shrink_warning.clone()
+    }
+
+    pub fn spice_conflict_warning<'a>(
+        &self,
+        other_machines: impl IntoIterator<Item = &'a MachineConfig>,
+    ) -> Option<String> {
         if !self.spice_enabled {
             return None;
         }

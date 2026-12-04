@@ -49,6 +49,9 @@ pub struct PortForwardModal {
     pub input_host: String,
     pub input_guest: String,
     pub error_message: Option<String>,
+    pub preset_ssh: u16,
+    pub preset_http: u16,
+    pub preset_https: u16,
 }
 
 impl PortForwardModal {
@@ -63,9 +66,19 @@ impl PortForwardModal {
             input_host: "8080".to_string(),
             input_guest: "80".to_string(),
             error_message: None,
+            preset_ssh: 2222,
+            preset_http: 8080,
+            preset_https: 8443,
         };
+        modal.refresh_presets();
         modal.sync_form_to_selection();
         modal
+    }
+
+    pub fn refresh_presets(&mut self) {
+        self.preset_ssh = self.find_next_available_host_port(2222, Protocol::Tcp);
+        self.preset_http = self.find_next_available_host_port(8080, Protocol::Tcp);
+        self.preset_https = self.find_next_available_host_port(8443, Protocol::Tcp);
     }
 
     pub fn total_rows(&self) -> usize {
@@ -167,6 +180,7 @@ impl PortForwardModal {
         let host = self.find_next_available_host_port(base_host, proto);
         self.rules.push(PortForward { host, guest, proto });
         self.selected_rule_index = self.rules.len();
+        self.refresh_presets();
         self.sync_form_to_selection();
         self.error_message = None;
     }
@@ -177,6 +191,7 @@ impl PortForwardModal {
             if self.selected_rule_index >= self.rules.len() && !self.rules.is_empty() {
                 self.selected_rule_index = self.rules.len() - 1;
             }
+            self.refresh_presets();
             self.sync_form_to_selection();
         }
     }
@@ -242,6 +257,7 @@ impl PortForwardModal {
             self.selected_rule_index = self.rules.len();
         }
 
+        self.refresh_presets();
         self.sync_form_to_selection();
         self.focused = PfFocus::RulesList;
         self.error_message = None;

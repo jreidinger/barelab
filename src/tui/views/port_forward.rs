@@ -24,9 +24,9 @@ pub(crate) fn render_port_forwarding(frame: &mut Frame, app: &App, area: Rect) {
             .split(area);
 
         // 1. Presets Bar
-        let next_ssh = modal.find_next_available_host_port(2222, crate::config::Protocol::Tcp);
-        let next_http = modal.find_next_available_host_port(8080, crate::config::Protocol::Tcp);
-        let next_https = modal.find_next_available_host_port(8443, crate::config::Protocol::Tcp);
+        let next_ssh = modal.preset_ssh;
+        let next_http = modal.preset_http;
+        let next_https = modal.preset_https;
         let presets_text = Line::from(vec![
             Span::styled(
                 "Quick Presets: ",

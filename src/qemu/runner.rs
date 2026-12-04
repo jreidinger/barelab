@@ -131,16 +131,25 @@ impl QemuRunner {
                     false
                 }
             }
-        } else if self.read_pid().is_some() {
-            true
         } else {
-            // Clean up stale sockets/pid files if process is dead
-            if self.pid_file.exists() {
-                let _ = fs::remove_file(&self.pid_file);
-                let _ = fs::remove_file(&self.qmp_socket);
-                let _ = fs::remove_file(&self.serial_socket);
+            match fs::read_to_string(&self.pid_file) {
+                Ok(content) => {
+                    let pid_matches = content.trim().parse::<u32>().ok().and_then(|pid| {
+                        let cmdline = fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+                        cmdline_matches(&cmdline, &self.pid_file).then_some(pid)
+                    });
+                    if pid_matches.is_some() {
+                        true
+                    } else {
+                        // Clean up stale sockets/pid files if process is dead
+                        let _ = fs::remove_file(&self.pid_file);
+                        let _ = fs::remove_file(&self.qmp_socket);
+                        let _ = fs::remove_file(&self.serial_socket);
+                        false
+                    }
+                }
+                Err(_) => false,
             }
-            false
         }
     }
 

@@ -46,18 +46,37 @@ pub fn build_qemu_command(
     uefi: Option<&UefiFirmware>,
 ) -> QemuCommand {
     let program = format!("qemu-system-{}", config.arch);
-    let mut args: Vec<String> = vec![
-        "-name".to_string(),
-        config.name.clone(),
-        "-pidfile".to_string(),
-        pid_file_path.display().to_string(),
-    ];
+    let mut args = Vec::new();
+
+    let uefi = uefi.filter(|_| config.firmware != Firmware::Bios);
+    let smm = uefi.is_some_and(|fw| fw.requires_smm);
+
+    append_platform_args(&mut args, config, pid_file_path, smm);
+    append_firmware_args(&mut args, config, uefi, vars_path);
+    append_management_args(&mut args, qmp_socket_path, serial_socket_path);
+    append_display_args(&mut args, config);
+    append_boot_args(&mut args, config);
+    append_network_args(&mut args, config);
+    append_drive_args(&mut args, config);
+    append_peripherals_args(&mut args, config, tpm_socket_path);
+
+    QemuCommand { program, args }
+}
+
+fn append_platform_args(
+    args: &mut Vec<String>,
+    config: &MachineConfig,
+    pid_file_path: &Path,
+    smm: bool,
+) {
+    args.push("-name".to_string());
+    args.push(config.name.clone());
+    args.push("-pidfile".to_string());
+    args.push(pid_file_path.display().to_string());
 
     // Every VM uses q35: it's what the UEFI firmware descriptors target, it has
     // built-in AHCI/LPC for SATA/IDE/ISA devices, and SeaBIOS boots it fine.
     // Secure Boot firmware built with SMM also needs a secure pflash.
-    let uefi = uefi.filter(|_| config.firmware != Firmware::Bios);
-    let smm = uefi.is_some_and(|fw| fw.requires_smm);
     args.push("-machine".to_string());
     args.push(if smm { "q35,smm=on" } else { "q35" }.to_string());
     if smm {
@@ -80,7 +99,14 @@ pub fn build_qemu_command(
     args.push("tcg".to_string());
     args.push("-cpu".to_string());
     args.push("max".to_string());
+}
 
+fn append_firmware_args(
+    args: &mut Vec<String>,
+    config: &MachineConfig,
+    uefi: Option<&UefiFirmware>,
+    vars_path: &Path,
+) {
     // UEFI firmware: read-only code + per-VM NVRAM (provisioned by the runner).
     if let Some(fw) = uefi {
         args.push("-drive".to_string());
@@ -107,7 +133,13 @@ pub fn build_qemu_command(
         args.push("-drive".to_string());
         args.push(vars_spec);
     }
+}
 
+fn append_management_args(
+    args: &mut Vec<String>,
+    qmp_socket_path: &Path,
+    serial_socket_path: &Path,
+) {
     // QMP socket
     args.push("-chardev".to_string());
     args.push(format!(
@@ -125,7 +157,9 @@ pub fn build_qemu_command(
     ));
     args.push("-serial".to_string());
     args.push("chardev:serial0".to_string());
+}
 
+fn append_display_args(args: &mut Vec<String>, config: &MachineConfig) {
     // Display & Graphics / SPICE
     if let Some(spice) = &config.spice {
         if spice.enabled {
@@ -161,14 +195,16 @@ pub fn build_qemu_command(
         args.push("-vga".to_string());
         args.push("none".to_string());
     }
+}
 
-    // Boot Order
+fn append_boot_args(args: &mut Vec<String>, config: &MachineConfig) {
     if let Some(boot_order) = &config.boot_order {
         args.push("-boot".to_string());
         args.push(format!("order={}", escape_qemu_value(boot_order)));
     }
+}
 
-    // Networking
+fn append_network_args(args: &mut Vec<String>, config: &MachineConfig) {
     let enabled_networks: Vec<(usize, &crate::config::NetworkConfig)> = config
         .networks
         .iter()
@@ -241,8 +277,9 @@ pub fn build_qemu_command(
         args.push("-net".to_string());
         args.push("none".to_string());
     }
+}
 
-    // Storage / Drives
+fn append_drive_args(args: &mut Vec<String>, config: &MachineConfig) {
     let mut has_scsi_controllers = 0;
     let mut has_usb_controller = false;
     let mut sata_ports_used = 0usize;
@@ -444,7 +481,9 @@ pub fn build_qemu_command(
             }
         }
     }
+}
 
+fn append_peripherals_args(args: &mut Vec<String>, config: &MachineConfig, tpm_socket_path: &Path) {
     // Hardware TPM 2.0 (FDE / Measured Boot)
     if config.tpm_enabled {
         args.push("-chardev".to_string());
@@ -473,8 +512,6 @@ pub fn build_qemu_command(
         args.push("-action".to_string());
         args.push("watchdog=reset".to_string());
     }
-
-    QemuCommand { program, args }
 }
 
 #[cfg(test)]

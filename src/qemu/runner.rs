@@ -141,16 +141,21 @@ impl QemuRunner {
                     if pid_matches.is_some() {
                         true
                     } else {
-                        // Clean up stale sockets/pid files if process is dead
-                        let _ = fs::remove_file(&self.pid_file);
-                        let _ = fs::remove_file(&self.qmp_socket);
-                        let _ = fs::remove_file(&self.serial_socket);
+                        // Stale pid file or dead process: clean up once
+                        self.cleanup_runtime_artifacts();
                         false
                     }
                 }
                 Err(_) => false,
             }
         }
+    }
+
+    /// Removes pid file, QMP socket, and serial socket.
+    pub fn cleanup_runtime_artifacts(&self) {
+        let _ = fs::remove_file(&self.pid_file);
+        let _ = fs::remove_file(&self.qmp_socket);
+        let _ = fs::remove_file(&self.serial_socket);
     }
 
     pub async fn start(&mut self, config: &MachineConfig) -> Result<(), QemuError> {
@@ -165,9 +170,7 @@ impl QemuRunner {
         *self.last_error.lock().unwrap() = None;
 
         // Clean up any stale sockets and pid file
-        let _ = fs::remove_file(&self.qmp_socket);
-        let _ = fs::remove_file(&self.serial_socket);
-        let _ = fs::remove_file(&self.pid_file);
+        self.cleanup_runtime_artifacts();
 
         let uefi = match self.prepare_uefi(config) {
             Ok(fw) => fw,
@@ -380,9 +383,7 @@ impl QemuRunner {
         self.kill_swtpm().await;
         *self.last_command.lock().unwrap() = None;
         *self.last_error.lock().unwrap() = None;
-        let _ = fs::remove_file(&self.pid_file);
-        let _ = fs::remove_file(&self.qmp_socket);
-        let _ = fs::remove_file(&self.serial_socket);
+        self.cleanup_runtime_artifacts();
     }
 
     pub fn launch_spice_client(&self, config: &MachineConfig) -> Result<(), QemuError> {

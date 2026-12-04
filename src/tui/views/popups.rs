@@ -18,11 +18,8 @@ pub(crate) fn render_nic_toggle_popup(frame: &mut Frame, app: &App, area: Rect) 
             .style(Style::default().fg(Color::Yellow));
 
         // Centered dialog box
-        let popup_width = 60.min(area.width);
-        let popup_height = (vm.config.networks.len() as u16 + 6).min(area.height);
-        let popup_x = (area.width.saturating_sub(popup_width)) / 2;
-        let popup_y = (area.height.saturating_sub(popup_height)) / 2;
-        let popup_area = Rect::new(popup_x, popup_y, popup_width, popup_height);
+        let popup_height = vm.config.networks.len() as u16 + 6;
+        let popup_area = crate::tui::views::centered_rect(area, 60, popup_height);
 
         frame.render_widget(Clear, popup_area);
 
@@ -102,9 +99,7 @@ pub(crate) fn render_command_inspect_popup(frame: &mut Frame, app: &App, area: R
 
         let popup_width = 110.min(area.width.saturating_sub(4)).max(20);
         let popup_height = 20.min(area.height.saturating_sub(4)).max(6);
-        let popup_x = (area.width.saturating_sub(popup_width)) / 2;
-        let popup_y = (area.height.saturating_sub(popup_height)) / 2;
-        let popup_area = Rect::new(popup_x, popup_y, popup_width, popup_height);
+        let popup_area = crate::tui::views::centered_rect(area, popup_width, popup_height);
 
         frame.render_widget(Clear, popup_area);
 

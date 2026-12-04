@@ -51,8 +51,8 @@ async fn run_app<B: ratatui::backend::Backend>(
     while !app.should_quit {
         if redraw {
             terminal.draw(|f| render(f, app))?;
+            redraw = false;
         }
-        redraw = true;
 
         tokio::select! {
             _ = sigterm.recv() => {
@@ -66,37 +66,54 @@ async fn run_app<B: ratatui::backend::Backend>(
                 break;
             }
             maybe_event = event_stream.next() => {
-                if let Some(Ok(Event::Key(key))) = maybe_event {
-                    if key.kind != KeyEventKind::Press {
-                        continue;
+                match maybe_event {
+                    Some(Ok(Event::Key(key))) => {
+                        if key.kind == KeyEventKind::Release {
+                            continue;
+                        }
+                        let is_ctrl_c = (key.code == KeyCode::Char('c')
+                            && key.modifiers.contains(KeyModifiers::CONTROL))
+                            || key.code == KeyCode::Char('\x03');
+                        // In the interactive console Ctrl-C belongs to the guest.
+                        if is_ctrl_c && app.active_view != tui::app::ActiveView::InteractiveConsole {
+                            tracing::info!("Received Ctrl-C key event, quitting");
+                            app.should_quit = true;
+                            break;
+                        }
+                        handle_key_event(app, key).await;
+                        redraw = true;
                     }
-                    let is_ctrl_c = (key.code == KeyCode::Char('c')
-                        && key.modifiers.contains(KeyModifiers::CONTROL))
-                        || key.code == KeyCode::Char('\x03');
-                    // In the interactive console Ctrl-C belongs to the guest.
-                    if is_ctrl_c && app.active_view != tui::app::ActiveView::InteractiveConsole {
-                        tracing::info!("Received Ctrl-C key event, quitting");
+                    Some(Ok(Event::Resize(_, _))) => {
+                        redraw = true;
+                    }
+                    None => {
+                        tracing::info!("Terminal event stream closed, quitting");
                         app.should_quit = true;
                         break;
                     }
-                    handle_key_event(app, key).await;
+                    Some(Err(err)) => {
+                        tracing::error!(error = %err, "Terminal event stream error, quitting");
+                        app.should_quit = true;
+                        break;
+                    }
+                    _ => {}
                 }
             }
             _ = ticker.tick() => {
-                app.tick();
+                if app.tick() {
+                    redraw = true;
+                }
             }
-            _ = serial::console::SERIAL_ACTIVITY.notified() => {
-                // Guest output: redraw right away if a console is on screen, so
-                // typed keys echo without waiting for the next tick. The short
-                // pause batches bursts (boot logs) to roughly 60 fps.
-                if !matches!(
+            _ = serial::console::SERIAL_ACTIVITY.notified(),
+                if matches!(
                     app.active_view,
                     tui::app::ActiveView::SerialViewer | tui::app::ActiveView::InteractiveConsole
-                ) {
-                    redraw = false;
-                    continue;
-                }
-                tokio::time::sleep(Duration::from_millis(16)).await;
+                ) => {
+                    // Guest output: redraw right away if a console is on screen, so
+                    // typed keys echo without waiting for the next tick. The short
+                    // pause batches bursts (boot logs) to roughly 60 fps.
+                    tokio::time::sleep(Duration::from_millis(16)).await;
+                    redraw = true;
             }
         }
     }

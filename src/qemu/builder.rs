@@ -892,7 +892,9 @@ mod tests {
             None,
         );
 
-        assert!(args.contains(&"nvme-subsys,id=nvme-subsys0,nqn=nqn.2019-08.org.qemu:nvme-subsys0".to_string()));
+        assert!(args.contains(
+            &"nvme-subsys,id=nvme-subsys0,nqn=nqn.2019-08.org.qemu:nvme-subsys0".to_string()
+        ));
         assert!(args.contains(&"nvme,id=nvme0_p0,serial=NVME-MP,subsys=nvme-subsys0".to_string()));
         assert!(args.contains(&"nvme,id=nvme0_p1,serial=NVME-MP,subsys=nvme-subsys0".to_string()));
         assert!(args.contains(&"nvme,id=nvme0_p2,serial=NVME-MP,subsys=nvme-subsys0".to_string()));

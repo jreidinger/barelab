@@ -76,8 +76,9 @@ impl VmState {
     }
 
     /// Synchronous and non-blocking: reads cached state only. All QMP I/O happens in
-    /// the per-VM `VmController` task.
-    pub fn refresh_status(&mut self, outcomes: &mpsc::UnboundedSender<CmdOutcome>) {
+    /// the per-VM `VmController` task. Returns true if status changed.
+    pub fn refresh_status(&mut self, outcomes: &mpsc::UnboundedSender<CmdOutcome>) -> bool {
+        let prev_status = self.status.clone();
         if !self.runner.is_running() {
             self.controller = None; // drop aborts the task
             let last_err = self.runner.last_error.lock().unwrap().clone();
@@ -85,7 +86,7 @@ impl VmState {
                 Some(err) => VmStatus::Failed(err),
                 None => VmStatus::Stopped,
             };
-            return;
+            return self.status != prev_status;
         }
 
         let controller = self.controller.get_or_insert_with(|| {
@@ -105,6 +106,8 @@ impl VmState {
         if !self.serial.is_active() && self.runner.serial_socket.exists() {
             self.serial.spawn_connect(self.runner.serial_socket.clone());
         }
+
+        self.status != prev_status
     }
 }
 
@@ -530,13 +533,23 @@ impl App {
     }
 
     /// Cheap, non-blocking housekeeping: refresh cached status and report finished commands.
-    pub fn tick(&mut self) {
+    /// Returns true if any VM status changed or an outcome was processed.
+    pub fn tick(&mut self) -> bool {
+        let mut changed = false;
+        if self.host_info.has_changed().unwrap_or(false) {
+            let _ = self.host_info.borrow_and_update();
+            changed = true;
+        }
         for vm in &mut self.vms {
-            vm.refresh_status(&self.outcome_tx);
+            if vm.refresh_status(&self.outcome_tx) {
+                changed = true;
+            }
         }
         while let Ok(outcome) = self.outcome_rx.try_recv() {
             self.handle_outcome(outcome);
+            changed = true;
         }
+        changed
     }
 
     fn handle_outcome(&mut self, outcome: CmdOutcome) {
@@ -597,5 +610,39 @@ impl App {
                 self.selected_index -= 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_info::HostInfo;
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    #[test]
+    fn test_tick_detects_host_info_change() {
+        let root = std::env::temp_dir().join(format!("barelab-app-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config_dir: root.join("machines"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        let _ = std::fs::create_dir_all(&paths.config_dir);
+        let (tx, rx) = watch::channel(Arc::new(HostInfo::default()));
+        let mut app = App::new(paths, rx).unwrap();
+
+        // Initially no change
+        assert!(!app.tick());
+
+        // Update host_info via watch channel
+        tx.send_replace(Arc::new(HostInfo::default()));
+        // Tick should detect the change and return true
+        assert!(app.tick());
+        // Subsequent tick should return false as change was consumed
+        assert!(!app.tick());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

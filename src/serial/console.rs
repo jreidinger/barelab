@@ -28,10 +28,28 @@ pub static SERIAL_ACTIVITY: Notify = Notify::const_new();
 
 #[derive(Clone)]
 pub struct SerialConsole {
-    term: Arc<Mutex<vt100::Parser>>,
+    term: Arc<Mutex<Option<vt100::Parser>>>,
     writer: Arc<tokio::sync::Mutex<Option<OwnedWriteHalf>>>,
     /// True while a connect/read task is alive, so reconnects never create a second reader.
     active: Arc<AtomicBool>,
+}
+
+pub struct TerminalGuard<'a> {
+    guard: MutexGuard<'a, Option<vt100::Parser>>,
+}
+
+impl<'a> std::ops::Deref for TerminalGuard<'a> {
+    type Target = vt100::Parser;
+
+    fn deref(&self) -> &Self::Target {
+        self.guard.as_ref().expect("parser initialized")
+    }
+}
+
+impl<'a> std::ops::DerefMut for TerminalGuard<'a> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.guard.as_mut().expect("parser initialized")
+    }
 }
 
 fn new_parser(rows: u16, cols: u16) -> vt100::Parser {
@@ -45,7 +63,7 @@ fn nz(v: u16) -> NonZeroU16 {
 impl SerialConsole {
     pub fn new() -> Self {
         Self {
-            term: Arc::new(Mutex::new(new_parser(MIN_ROWS, MIN_COLS))),
+            term: Arc::new(Mutex::new(None)),
             writer: Arc::new(tokio::sync::Mutex::new(None)),
             active: Arc::new(AtomicBool::new(false)),
         }
@@ -91,7 +109,9 @@ impl SerialConsole {
 
     /// Feed raw guest output into the emulator.
     pub fn feed(&self, bytes: &[u8]) {
-        self.term.lock().unwrap().process(bytes);
+        let mut term = self.term.lock().unwrap();
+        let parser = term.get_or_insert_with(|| new_parser(MIN_ROWS, MIN_COLS));
+        parser.process(bytes);
         SERIAL_ACTIVITY.notify_one();
     }
 
@@ -105,20 +125,32 @@ impl SerialConsole {
     }
 
     /// Lock the emulator for rendering (resize, scrollback, cell access).
-    pub fn terminal(&self) -> MutexGuard<'_, vt100::Parser> {
-        self.term.lock().unwrap()
+    /// Instantiates the parser on demand if not yet initialized.
+    pub fn terminal(&self) -> TerminalGuard<'_> {
+        let mut guard = self.term.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some(new_parser(MIN_ROWS, MIN_COLS));
+        }
+        TerminalGuard { guard }
     }
 
     /// Whether the guest switched arrow keys to "application" mode (`ESC O A`).
     pub fn application_cursor(&self) -> bool {
-        self.term.lock().unwrap().screen().application_cursor()
+        self.term
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.screen().application_cursor())
+            .unwrap_or(false)
     }
 
     /// Drop screen contents and scrollback, keeping the current size.
     pub fn clear(&self) {
         let mut term = self.term.lock().unwrap();
-        let (rows, cols) = term.screen().size();
-        *term = new_parser(rows.get(), cols.get());
+        if let Some(p) = term.as_mut() {
+            let (rows, cols) = p.screen().size();
+            *p = new_parser(rows.get(), cols.get());
+        }
     }
 }
 

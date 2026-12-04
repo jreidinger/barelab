@@ -45,10 +45,23 @@ pub(crate) fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
 
         let status_color = status_color(app, &vm.status);
 
+        const COMMON_NICS: [&str; 8] = [
+            "nic0", "nic1", "nic2", "nic3", "nic4", "nic5", "nic6", "nic7",
+        ];
         let nic_total = vm.config.networks.len();
-        let up_count = (0..nic_total)
-            .filter(|i| !vm.nic_down.contains(&format!("nic{}", i)))
-            .count();
+        let up_count = if vm.nic_down.is_empty() {
+            nic_total
+        } else {
+            (0..nic_total)
+                .filter(|&idx| {
+                    if let Some(&nic) = COMMON_NICS.get(idx) {
+                        !vm.nic_down.contains(nic)
+                    } else {
+                        !vm.nic_down.contains(&format!("nic{}", idx))
+                    }
+                })
+                .count()
+        };
         let link_summary = match nic_total {
             0 => "-".to_string(),
             1 if up_count == 1 => "UP".to_string(),

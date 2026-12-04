@@ -97,8 +97,8 @@ impl FileBrowser {
                 }
             }
 
-            dirs.sort_by_key(|a| a.name.to_lowercase());
-            files.sort_by_key(|a| a.name.to_lowercase());
+            dirs.sort_by_cached_key(|a| a.name.to_lowercase());
+            files.sort_by_cached_key(|a| a.name.to_lowercase());
 
             entries.extend(dirs);
             entries.extend(files);
@@ -125,7 +125,7 @@ impl FileBrowser {
                 continue;
             }
             let name_lower = entry.name.to_lowercase();
-            if name_lower.starts_with(&f) || name_lower.contains(&f) {
+            if name_lower.contains(&f) {
                 matches.push(i);
             }
         }

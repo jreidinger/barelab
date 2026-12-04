@@ -115,7 +115,15 @@ fn render_row(screen: &vt100::Screen, row: u16, width: u16) -> Line<'static> {
         }
     }
     if !text.is_empty() {
-        spans.push(Span::styled(text, style));
+        if matches!(style.bg, None | Some(Color::Reset))
+            && !style.add_modifier.contains(Modifier::REVERSED)
+        {
+            let trimmed_len = text.trim_end_matches(' ').len();
+            text.truncate(trimmed_len);
+        }
+        if !text.is_empty() {
+            spans.push(Span::styled(text, style));
+        }
     }
     Line::from(spans)
 }
@@ -291,7 +299,7 @@ mod tests {
         p.process(b"ab\x1b[7mSEL\x1b[0mz");
         let line = render_row(p.screen(), 0, 10);
         let texts: Vec<&str> = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(texts, vec!["ab", "SEL", "z    "]);
+        assert_eq!(texts, vec!["ab", "SEL", "z"]);
         assert!(line.spans[1]
             .style
             .add_modifier

@@ -52,6 +52,11 @@ impl DriveBus {
     pub fn supports_readonly_disk(&self) -> bool {
         !matches!(self, DriveBus::Sata | DriveBus::Ide)
     }
+
+    /// Only SCSI, NVMe, and VirtIO support multipath (multiple controller paths to one image).
+    pub fn supports_multipath(&self) -> bool {
+        matches!(self, DriveBus::Scsi | DriveBus::Nvme | DriveBus::Virtio)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -361,6 +366,13 @@ impl MachineConfig {
                     i + 1
                 ));
             }
+            if d.effective_paths() > 1 && !d.bus.supports_multipath() {
+                return invalid(format!(
+                    "Drive #{}: multipath (paths > 1) is not supported on {:?}; use virtio, SCSI, or NVMe",
+                    i + 1,
+                    d.bus
+                ));
+            }
             if !(d.sector_size.is_power_of_two() && (512..=65536).contains(&d.sector_size)) {
                 return invalid(format!(
                     "Drive #{}: sector_size {} must be a power of two between 512 and 65536",
@@ -562,6 +574,27 @@ mod tests {
         ));
         assert!(!invalid(
             r#"{"name":"a","drives":[{"path":"/x","paths":2},{"path":"/y","overlay":true}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"sata","paths":2}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"ide","paths":2}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"usb","paths":2}]}"#
+        ));
+        assert!(invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"sata","multipath":true}]}"#
+        ));
+        assert!(!invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"scsi","paths":2}]}"#
+        ));
+        assert!(!invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"nvme","paths":2}]}"#
+        ));
+        assert!(!invalid(
+            r#"{"name":"a","drives":[{"path":"/x","bus":"virtio","paths":2}]}"#
         ));
     }
 

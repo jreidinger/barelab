@@ -219,6 +219,12 @@ impl StorageManagerModal {
     pub fn change_value(&mut self, forward: bool) {
         match self.focused {
             StorageFocus::InputSize => self.step_size(forward),
+            StorageFocus::InputPaths if !self.paths_available() => {
+                self.error_message = Some(format!(
+                    "Multipath (paths > 1) is not supported on {:?}",
+                    self.input_bus
+                ));
+            }
             StorageFocus::InputPaths => self.step_paths(forward),
             StorageFocus::InputMedia => {
                 self.input_media = cycle(
@@ -249,6 +255,9 @@ impl StorageManagerModal {
                     .filter(|b| self.input_media != DriveMedia::Cdrom || b.supports_cdrom())
                     .collect();
                 self.input_bus = cycle(&usable, &self.input_bus, forward);
+                if !self.paths_available() {
+                    self.input_paths = 1;
+                }
             }
             StorageFocus::InputSectorSize if self.input_media == DriveMedia::Cdrom => {
                 self.error_message = Some("CD/DVD drives always use 2048-byte sectors".to_string());
@@ -286,6 +295,13 @@ impl StorageManagerModal {
     /// layouts 1 -> 2 -> 4 -> 8 -> 1.
     pub fn toggle_or_cycle(&mut self) {
         if self.focused == StorageFocus::InputPaths {
+            if !self.paths_available() {
+                self.error_message = Some(format!(
+                    "Multipath (paths > 1) is not supported on {:?}",
+                    self.input_bus
+                ));
+                return;
+            }
             self.input_paths = match self.input_paths {
                 1 => 2,
                 2 | 3 => 4,
@@ -295,6 +311,11 @@ impl StorageManagerModal {
         } else {
             self.change_value(true);
         }
+    }
+
+    /// Paths > 1 (multipath) is only supported on SCSI, NVMe, and VirtIO.
+    pub fn paths_available(&self) -> bool {
+        self.input_bus.supports_multipath()
     }
 
     /// Sector size is only a choice for hard disks on buses that support it.
@@ -336,11 +357,21 @@ impl StorageManagerModal {
             return false;
         }
 
-        let existing_serial = if let Some(idx) = self.editing_drive_index {
-            self.drives.get(idx).and_then(|d| d.serial.clone())
-        } else {
-            None
-        };
+        let target_idx = self.editing_drive_index.or_else(|| {
+            self.drives
+                .iter()
+                .position(|d| d.path == Path::new(trimmed_path))
+        });
+
+        let existing_serial = target_idx
+            .and_then(|idx| self.drives.get(idx))
+            .and_then(|d| d.serial.clone())
+            .or_else(|| {
+                self.drives
+                    .iter()
+                    .find(|d| d.path == Path::new(trimmed_path))
+                    .and_then(|d| d.serial.clone())
+            });
 
         let size_val = self.input_size_gib.trim().parse::<u64>().ok();
 
@@ -350,8 +381,12 @@ impl StorageManagerModal {
             media: self.input_media.clone(),
             bus: self.input_bus.clone(),
             serial: existing_serial,
-            paths: self.input_paths,
-            multipath: self.input_paths > 1,
+            paths: if self.paths_available() {
+                self.input_paths
+            } else {
+                1
+            },
+            multipath: self.paths_available() && self.input_paths > 1,
             sector_size: if self.sector_size_available() {
                 self.input_sector_size
             } else {
@@ -361,7 +396,7 @@ impl StorageManagerModal {
             readonly: self.input_readonly && self.readonly_available(),
         };
 
-        if let Some(idx) = self.editing_drive_index {
+        if let Some(idx) = target_idx {
             if idx < self.drives.len() {
                 self.drives[idx] = drive;
                 self.selected_drive_index = idx;
@@ -432,13 +467,13 @@ mod tests {
         modal.input_paths = 4;
         modal.input_sector_size = 4096;
         assert!(modal.add_or_update_drive());
-        // SATA can't do 4Kn, so the stored drive falls back to 512 (the UI shows why)
+        // SATA can't do 4Kn or multipath, so the stored drive falls back to 512 and 1 path (the UI shows why)
 
         // Verify updated in place
         assert_eq!(modal.drives.len(), 2);
         assert_eq!(modal.drives[1].bus, DriveBus::Sata);
-        assert_eq!(modal.drives[1].paths, 4);
-        assert!(modal.drives[1].multipath);
+        assert_eq!(modal.drives[1].paths, 1);
+        assert!(!modal.drives[1].multipath);
         assert_eq!(modal.drives[1].sector_size, 512);
         assert_eq!(modal.total_rows(), 3);
 
@@ -447,6 +482,23 @@ mod tests {
         assert_eq!(modal.selected_drive_index, modal.drives.len());
         assert_eq!(modal.editing_drive_index, None);
         assert!(modal.input_path.is_empty());
+
+        // Select first drive, edit bus to SCSI, and update
+        modal.selected_drive_index = 0;
+        modal.load_selected_for_editing();
+        modal.input_bus = DriveBus::Scsi;
+        assert!(modal.add_or_update_drive());
+        assert_eq!(modal.drives[0].serial.as_deref(), Some("SER1"));
+        assert_eq!(modal.drives[0].bus, DriveBus::Scsi);
+
+        // From add-new row, re-entering existing drive path updates in place and preserves serial
+        modal.jump_to_add_new();
+        modal.input_path = "/tmp/disk1.qcow2".to_string();
+        modal.input_bus = DriveBus::Virtio;
+        assert!(modal.add_or_update_drive());
+        assert_eq!(modal.drives[0].serial.as_deref(), Some("SER1"));
+        assert_eq!(modal.drives[0].bus, DriveBus::Virtio);
+        assert_eq!(modal.drives.len(), 2);
     }
 
     #[test]
@@ -463,6 +515,21 @@ mod tests {
         assert_eq!(m.input_paths, 2);
         m.toggle_or_cycle(); // Enter: 2 -> 4
         assert_eq!(m.input_paths, 4);
+
+        // on SATA, paths cannot be changed
+        m.input_bus = DriveBus::Sata;
+        m.input_paths = 1;
+        m.change_value(true);
+        assert_eq!(m.input_paths, 1);
+        assert!(m.error_message.is_some());
+        m.error_message = None;
+        m.toggle_or_cycle();
+        assert_eq!(m.input_paths, 1);
+        assert!(m.error_message.is_some());
+
+        // reset back to VirtIO for remaining tests
+        m.input_bus = DriveBus::Virtio;
+        m.input_paths = 4;
 
         // multipath disables overlay; the toggle reports why instead of flipping
         m.focused = StorageFocus::InputOverlay;

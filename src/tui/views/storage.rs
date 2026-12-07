@@ -322,7 +322,14 @@ pub(crate) fn render_storage_manager(frame: &mut Frame, app: &App, area: Rect) {
                 )
             },
             Span::raw("   Paths: "),
-            Span::styled(paths_label, paths_style),
+            if sm.paths_available() {
+                Span::styled(paths_label, paths_style)
+            } else {
+                Span::styled(
+                    "[ 1 (N/A on SATA/IDE/USB) ]",
+                    paths_style.fg(Color::DarkGray),
+                )
+            },
             Span::raw("   Overlay: "),
             if sm.overlay_available() {
                 Span::styled(if sm.input_overlay { "[YES]" } else { "[NO]" }, ov_style)
@@ -486,9 +493,16 @@ pub(crate) async fn handle_storage_manager_keys(app: &mut App, key: KeyEvent) {
                     modal.input_size_gib.push(c);
                 }
                 StorageFocus::InputPaths if c.is_ascii_digit() => {
-                    let d = c.to_digit(10).unwrap_or(1);
-                    if (1..=8).contains(&d) {
-                        modal.input_paths = d;
+                    if !modal.paths_available() {
+                        modal.error_message = Some(format!(
+                            "Multipath (paths > 1) is not supported on {:?}",
+                            modal.input_bus
+                        ));
+                    } else {
+                        let d = c.to_digit(10).unwrap_or(1);
+                        if (1..=8).contains(&d) {
+                            modal.input_paths = d;
+                        }
                     }
                 }
                 _ if c == '+' || c == '=' => modal.change_value(true),

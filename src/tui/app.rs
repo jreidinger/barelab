@@ -508,8 +508,7 @@ impl App {
         if let Some(vm) = self.vms.get(idx) {
             let name = vm.config.name.clone();
             if vm.config.networks.is_empty() {
-                self.status_message =
-                    Some(format!("VM '{}' has no network interfaces.", name));
+                self.status_message = Some(format!("VM '{}' has no network interfaces.", name));
                 return;
             }
 
@@ -549,16 +548,17 @@ impl App {
         };
         let name = vm.config.name.clone();
         if vm.config.networks.is_empty() {
-            self.status_message =
-                Some(format!("VM '{}' has no network interfaces.", name));
+            self.status_message = Some(format!("VM '{}' has no network interfaces.", name));
             return;
         }
         let Some(net) = vm.config.networks.get(nic_idx) else {
             return;
         };
         if !net.enabled {
-            self.status_message =
-                Some(format!("NIC 'nic{}' on VM '{}' is disabled.", nic_idx, name));
+            self.status_message = Some(format!(
+                "NIC 'nic{}' on VM '{}' is disabled.",
+                nic_idx, name
+            ));
             return;
         }
         let nic_id = format!("nic{}", nic_idx);
@@ -755,8 +755,7 @@ mod tests {
 
     #[test]
     fn test_toggle_specific_nic_checks_network_existence() {
-        let root =
-            std::env::temp_dir().join(format!("barelab-test-nonic-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("barelab-test-nonic-{}", std::process::id()));
         let paths = AppPaths {
             config_dir: root.join("machines"),
             runtime_dir: root.join("run"),
@@ -773,16 +772,18 @@ mod tests {
         app.vms.push(vm_no_net);
 
         // VM with one enabled network
-        let cfg_with_net: MachineConfig =
-            serde_json::from_str(r#"{"name":"with-net-vm","networks":[{"model":"virtio-net-pci"}]}"#)
-                .unwrap();
+        let cfg_with_net: MachineConfig = serde_json::from_str(
+            r#"{"name":"with-net-vm","networks":[{"model":"virtio-net-pci"}]}"#,
+        )
+        .unwrap();
         let vm_with_net = VmState::new(cfg_with_net, &app.paths);
         app.vms.push(vm_with_net);
 
         // VM with one disabled network
-        let cfg_disabled: MachineConfig =
-            serde_json::from_str(r#"{"name":"dis-vm","networks":[{"model":"virtio-net-pci","enabled":false}]}"#)
-                .unwrap();
+        let cfg_disabled: MachineConfig = serde_json::from_str(
+            r#"{"name":"dis-vm","networks":[{"model":"virtio-net-pci","enabled":false}]}"#,
+        )
+        .unwrap();
         let vm_disabled = VmState::new(cfg_disabled, &app.paths);
         app.vms.push(vm_disabled);
 

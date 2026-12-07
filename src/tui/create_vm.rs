@@ -331,10 +331,11 @@ impl CreateVmForm {
 
     /// Re-evaluates disk sizing from disk headers on changes; call after modifying drives.
     pub fn refresh_disk_shrink_warning(&mut self) {
+        let mut seen_paths = std::collections::HashSet::new();
         let shrinks: Vec<String> = self
             .drives
             .iter()
-            .filter(|d| d.media == DriveMedia::Disk)
+            .filter(|d| d.media == DriveMedia::Disk && seen_paths.insert(&d.path))
             .filter_map(|d| {
                 let cur = crate::tui::storage_manager::get_disk_virtual_size_bytes(&d.path);
                 match plan_disk_action(d.size_gib, cur) {
@@ -648,10 +649,11 @@ impl CreateVmForm {
             .map_err(|e| VmCreationError::Validation(e.to_string()))?;
 
         // Pre-flight: decide every disk action before touching anything.
+        let mut seen_paths = std::collections::HashSet::new();
         let plans: Vec<_> = self
             .drives
             .iter()
-            .filter(|d| d.media == DriveMedia::Disk)
+            .filter(|d| d.media == DriveMedia::Disk && seen_paths.insert(&d.path))
             .map(|d| {
                 let plan = plan_disk_action(
                     d.size_gib,
@@ -1002,5 +1004,35 @@ mod tests {
         form.handle_char('3', dir);
         form.handle_backspace(dir);
         assert_eq!(form.drives[0].path, PathBuf::from("/data/custom.qcow2"));
+    }
+
+    #[tokio::test]
+    async fn test_duplicate_disk_paths_deduplicated() {
+        let root = std::env::temp_dir().join(format!("barelab-dedup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = AppPaths {
+            config_dir: root.join("cfg"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        paths.ensure_dirs().unwrap();
+
+        let shared_disk = paths.disks_dir.join("shared.img");
+        fs::write(&shared_disk, b"data").unwrap();
+        let cfg_json = format!(
+            r#"{{"name":"dedup-vm","drives":[{{"path":"{}"}},{{"path":"{}"}}]}}"#,
+            shared_disk.display(),
+            shared_disk.display()
+        );
+        let cfg: MachineConfig = serde_json::from_str(&cfg_json).unwrap();
+        let mut form = CreateVmForm::from_config(&cfg);
+        form.refresh_disk_shrink_warning();
+        assert_eq!(form.disk_shrink_warning(), None);
+
+        let res = form.execute_creation(&paths).await;
+        assert!(res.is_ok());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

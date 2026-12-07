@@ -430,6 +430,9 @@ pub(crate) async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
         KeyCode::Char('r') => {
             let _ = app.reload_configs();
         }
+        KeyCode::Char('u') | KeyCode::Char('U') => {
+            app.reset_nvram_selected();
+        }
         _ => {}
     }
 }

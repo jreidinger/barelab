@@ -294,7 +294,16 @@ impl QemuRunner {
                 self.name
             )
         })?;
-        if !self.vars_path.exists() {
+        let tag_path = self.vars_path.with_extension("source");
+        let template_len = fs::metadata(&fw.vars_template).map(|m| m.len()).ok();
+        let current_len = fs::metadata(&self.vars_path).map(|m| m.len()).ok();
+        let tag_matches = fs::read_to_string(&tag_path)
+            .map(|s| s.trim() == fw.vars_template.to_string_lossy())
+            .unwrap_or(false);
+        let size_matches = template_len.is_some() && template_len == current_len;
+        let needs_recreate = !self.vars_path.exists() || !size_matches || !tag_matches;
+
+        if needs_recreate {
             if let Some(parent) = self.vars_path.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("Cannot create {}: {}", parent.display(), e))?;
@@ -307,6 +316,7 @@ impl QemuRunner {
                     e
                 )
             })?;
+            let _ = fs::write(&tag_path, fw.vars_template.to_string_lossy().as_bytes());
         }
         Ok(Some(fw))
     }

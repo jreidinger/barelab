@@ -340,7 +340,6 @@ pub(crate) fn build_testbed_guidance(app: &App) -> Vec<Line<'static>> {
         }
         // 6. UEFI / NVRAM State & Fast Installer Reset Loop
         if vm.config.firmware != crate::config::Firmware::Bios {
-            let vars_path = app.paths.vars_path(&vm.config.name);
             glines.push(Line::from(""));
             glines.push(Line::from(vec![Span::styled(
                 "◆ UEFI / NVRAM State & Fast Reset Loop:",
@@ -356,14 +355,14 @@ pub(crate) fn build_testbed_guidance(app: &App) -> Vec<Line<'static>> {
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    format!("rm {}", vars_path.display()),
+                    "Press [u] to reset NVRAM (restores clean UEFI boot order)",
                     Style::default()
                         .fg(app.theme.fg_primary)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]));
             glines.push(Line::from(vec![Span::styled(
-                "                 (Installer efibootmgr overrides -boot order once written; delete .vars.fd to restore clean boot order)",
+                "                 (Installer efibootmgr overrides -boot order once written; [u] deletes NVRAM to restore clean boot)",
                 Style::default().fg(app.theme.fg_muted),
             )]));
             if vm.config.tpm_enabled {

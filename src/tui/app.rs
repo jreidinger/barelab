@@ -10,6 +10,7 @@ use crate::tui::port_forward::PortForwardModal;
 use crate::tui::storage_manager::StorageManagerModal;
 use anyhow::Result;
 use std::collections::HashSet;
+use std::fs;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 
@@ -566,6 +567,38 @@ impl App {
         self.send_selected(VmCmd::SetLink { name: nic_id, up }, "toggle NIC link");
     }
 
+    pub fn reset_nvram_selected(&mut self) {
+        let Some(vm) = self.selected_vm() else {
+            return;
+        };
+        let name = vm.config.name.clone();
+        if vm.runner.is_running() {
+            self.status_message = Some(format!(
+                "Cannot reset NVRAM for '{}': VM must be stopped first.",
+                name
+            ));
+            return;
+        }
+        let vars_path = self.paths.vars_path(&name);
+        if !vars_path.exists() {
+            self.status_message = Some(format!("VM '{}' has no NVRAM file.", name));
+            return;
+        }
+        let _ = fs::remove_file(vars_path.with_extension("source"));
+        match fs::remove_file(&vars_path) {
+            Ok(_) => {
+                self.status_message = Some(format!(
+                    "Reset UEFI NVRAM for '{}'. Clean boot order will be restored on next start.",
+                    name
+                ));
+            }
+            Err(e) => {
+                self.status_message =
+                    Some(format!("Failed to reset NVRAM for '{}': {}", name, e));
+            }
+        }
+    }
+
     pub fn launch_spice_selected(&mut self) {
         if let Some(vm) = self.selected_vm() {
             let name = vm.config.name.clone();
@@ -862,6 +895,53 @@ mod tests {
         app.status_message = None;
         app.toggle_specific_nic(5);
         assert_eq!(app.status_message, None);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_reset_nvram_selected() {
+        let root =
+            std::env::temp_dir().join(format!("barelab-test-nvram-{}", std::process::id()));
+        let paths = AppPaths {
+            config_dir: root.join("machines"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        let _ = std::fs::create_dir_all(&paths.config_dir);
+        let _ = std::fs::create_dir_all(&paths.state_dir);
+        let (_tx, rx) = watch::channel(Arc::new(HostInfo::default()));
+        let mut app = App::new(paths, rx).unwrap();
+
+        let cfg: MachineConfig =
+            serde_json::from_str(r#"{"name":"uefi-vm","firmware":"uefi"}"#).unwrap();
+        let vm = VmState::new(cfg, &app.paths);
+        app.vms.push(vm);
+        app.selected_index = 0;
+
+        // When NVRAM file does not exist
+        app.reset_nvram_selected();
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("VM 'uefi-vm' has no NVRAM file.")
+        );
+
+        // When NVRAM file exists and VM is stopped
+        let vars = app.paths.vars_path("uefi-vm");
+        let source_tag = vars.with_extension("source");
+        std::fs::write(&vars, b"old-nvram").unwrap();
+        std::fs::write(&source_tag, b"/old/template").unwrap();
+        assert!(vars.exists());
+
+        app.reset_nvram_selected();
+        assert!(!vars.exists());
+        assert!(!source_tag.exists());
+        assert!(app
+            .status_message
+            .as_deref()
+            .unwrap()
+            .contains("Reset UEFI NVRAM for 'uefi-vm'"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

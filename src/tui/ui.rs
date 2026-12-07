@@ -193,7 +193,19 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     let help_text: String = match app.active_view {
         ActiveView::FleetDashboard => {
-            "[c] Create  [e] Edit  [t] Theme  [s] Start  [d] Shutdown  [k] Kill  [p] Pause  [n] Net Link  [g] SPICE  [o] QEMU Cmd  [v] Serial  [i] Interactive  [r] Reload  [q] Quit".to_string()
+            let u_hint = if app
+                .vms
+                .get(app.selected_index)
+                .is_some_and(|v| app.paths.vars_path(&v.config.name).exists())
+            {
+                "  [u] Reset NVRAM"
+            } else {
+                ""
+            };
+            format!(
+                "[c] Create  [e] Edit  [t] Theme  [s] Start  [d] Shutdown  [k] Kill  [p] Pause  [n] Net Link{}  [g] SPICE  [o] QEMU Cmd  [v] Serial  [i] Interactive  [r] Reload  [q] Quit",
+                u_hint
+            )
         }
         ActiveView::CommandInspect => {
             "[Esc / o / Enter] Close Command Inspection Window".to_string()

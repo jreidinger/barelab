@@ -79,6 +79,7 @@ pub enum WizardMode {
 pub struct CreateVmForm {
     pub name: String,
     pub firmware: Firmware,
+    pub original_firmware: Option<Firmware>,
     pub vcpu: String,
     pub memory_mib: String,
     pub drives: Vec<DriveConfig>,
@@ -192,6 +193,7 @@ impl CreateVmForm {
         let mut form = Self {
             name: "new-vm".to_string(),
             firmware: Firmware::Uefi,
+            original_firmware: None,
             vcpu: "2".to_string(),
             memory_mib: "2048".to_string(),
             drives: vec![DriveConfig {
@@ -238,6 +240,7 @@ impl CreateVmForm {
         let mut form = Self {
             name: config.name.clone(),
             firmware: config.firmware.clone(),
+            original_firmware: Some(config.firmware.clone()),
             vcpu: config.vcpu.to_string(),
             memory_mib: config.memory_mib.to_string(),
             drives: config.drives.clone(),
@@ -740,6 +743,10 @@ impl CreateVmForm {
                 // Best effort: on failure the files stay under the old name.
                 for (from, to) in [
                     (paths.vars_path(original_name), paths.vars_path(name)),
+                    (
+                        paths.vars_path(original_name).with_extension("source"),
+                        paths.vars_path(name).with_extension("source"),
+                    ),
                     (paths.tpm_dir(original_name), paths.tpm_dir(name)),
                 ] {
                     if from.exists() && !to.exists() {
@@ -752,6 +759,17 @@ impl CreateVmForm {
                 if let Err(e) = fs::remove_file(&old_path) {
                     tracing::warn!(path = %old_path.display(), error = %e, "Failed to remove old config after rename");
                 }
+            }
+
+            if self
+                .original_firmware
+                .as_ref()
+                .is_some_and(|orig| orig != &config.firmware)
+            {
+                let vars_p = paths.vars_path(name);
+                let _ = fs::remove_file(&vars_p);
+                let _ = fs::remove_file(vars_p.with_extension("source"));
+                tracing::info!(name = %config.name, "Reset NVRAM due to firmware change");
             }
         }
         tracing::info!(name = %config.name, path = %target_config_path.display(), "Saved machine configuration");
@@ -1032,6 +1050,39 @@ mod tests {
 
         let res = form.execute_creation(&paths).await;
         assert!(res.is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn test_switching_firmware_resets_nvram() {
+        let root = std::env::temp_dir().join(format!("barelab-fw-reset-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = AppPaths {
+            config_dir: root.join("cfg"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        paths.ensure_dirs().unwrap();
+
+        let cfg: MachineConfig =
+            serde_json::from_str(r#"{"name":"test-fw","firmware":"uefi"}"#).unwrap();
+        cfg.save_to_file(paths.config_dir.join("test-fw.json"))
+            .unwrap();
+        let vars = paths.vars_path("test-fw");
+        let source_tag = vars.with_extension("source");
+        fs::write(&vars, b"uefi-vars").unwrap();
+        fs::write(&source_tag, b"plain-template").unwrap();
+
+        // Switch to uefi-secboot
+        let mut form = CreateVmForm::from_config(&cfg);
+        form.firmware = Firmware::UefiSecureBoot;
+        let updated = form.execute_creation(&paths).await.unwrap();
+        assert_eq!(updated.firmware, Firmware::UefiSecureBoot);
+        // NVRAM and source tag should have been removed for fresh recreation
+        assert!(!vars.exists());
+        assert!(!source_tag.exists());
 
         let _ = fs::remove_dir_all(&root);
     }

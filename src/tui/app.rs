@@ -86,7 +86,9 @@ impl VmState {
                 Some(err) => VmStatus::Failed(err),
                 None => VmStatus::Stopped,
             };
-            return self.status != prev_status;
+            let had_nic_down = !self.nic_down.is_empty();
+            self.nic_down.clear();
+            return self.status != prev_status || had_nic_down;
         }
 
         let controller = self.controller.get_or_insert_with(|| {
@@ -441,6 +443,7 @@ impl App {
                 return;
             }
 
+            vm.nic_down.clear();
             tracing::info!(vm = %name, "User requested VM start");
             match vm.runner.start(&vm.config).await {
                 Ok(_) => {
@@ -449,6 +452,7 @@ impl App {
                 }
                 Err(e) => {
                     tracing::error!(vm = %name, error = %e, "Failed to start VM");
+                    vm.nic_down.clear();
                     self.status_message = Some(format!("Failed to start VM '{}': {}", name, e));
                 }
             }
@@ -467,6 +471,7 @@ impl App {
             vm.controller = None;
             vm.runner.force_kill().await;
             vm.status = VmStatus::Stopped;
+            vm.nic_down.clear();
             self.status_message = Some(format!("Killed VM '{}'.", name));
         }
     }
@@ -502,17 +507,37 @@ impl App {
         let idx = self.selected_index;
         if let Some(vm) = self.vms.get(idx) {
             let name = vm.config.name.clone();
+            if vm.config.networks.is_empty() {
+                self.status_message =
+                    Some(format!("VM '{}' has no network interfaces.", name));
+                return;
+            }
+
+            let enabled_indices: Vec<usize> = vm
+                .config
+                .networks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| if n.enabled { Some(i) } else { None })
+                .collect();
+
+            if enabled_indices.is_empty() {
+                self.status_message =
+                    Some(format!("VM '{}' has no enabled network interfaces.", name));
+                return;
+            }
+
             if !vm.controller.as_ref().is_some_and(|c| c.is_connected()) {
                 self.status_message =
                     Some(format!("VM '{}' is not running or QMP unavailable.", name));
                 return;
             }
 
-            if vm.config.networks.len() <= 1 {
-                self.toggle_specific_nic(0);
+            if enabled_indices.len() == 1 {
+                self.toggle_specific_nic(enabled_indices[0]);
             } else {
                 // Open popup to choose which NIC to toggle
-                self.nic_popup_selected = 0;
+                self.nic_popup_selected = enabled_indices[0];
                 self.active_view = ActiveView::NicTogglePopup;
             }
         }
@@ -522,6 +547,20 @@ impl App {
         let Some(vm) = self.vms.get(self.selected_index) else {
             return;
         };
+        let name = vm.config.name.clone();
+        if vm.config.networks.is_empty() {
+            self.status_message =
+                Some(format!("VM '{}' has no network interfaces.", name));
+            return;
+        }
+        let Some(net) = vm.config.networks.get(nic_idx) else {
+            return;
+        };
+        if !net.enabled {
+            self.status_message =
+                Some(format!("NIC 'nic{}' on VM '{}' is disabled.", nic_idx, name));
+            return;
+        }
         let nic_id = format!("nic{}", nic_idx);
         let up = vm.nic_down.contains(&nic_id);
         self.send_selected(VmCmd::SetLink { name: nic_id, up }, "toggle NIC link");
@@ -653,6 +692,175 @@ mod tests {
         assert!(app.tick());
         // Subsequent tick should return false as change was consumed
         assert!(!app.tick());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_refresh_status_clears_nic_down_on_stop_or_failed() {
+        let root =
+            std::env::temp_dir().join(format!("barelab-test-refresh-{}", std::process::id()));
+        let paths = AppPaths {
+            config_dir: root.join("machines"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        let cfg: MachineConfig = serde_json::from_str(r#"{"name":"vm-stop"}"#).unwrap();
+        let mut vm = VmState::new(cfg, &paths);
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        // 1. Stopped state clears nic_down
+        vm.nic_down.insert("nic0".to_string());
+        vm.nic_down.insert("nic1".to_string());
+        assert!(!vm.nic_down.is_empty());
+        assert!(vm.refresh_status(&tx));
+        assert_eq!(vm.status, VmStatus::Stopped);
+        assert!(vm.nic_down.is_empty());
+
+        // 2. Failed state clears nic_down
+        *vm.runner.last_error.lock().unwrap() = Some("qemu error".to_string());
+        vm.nic_down.insert("nic0".to_string());
+        assert!(!vm.nic_down.is_empty());
+        assert!(vm.refresh_status(&tx));
+        assert!(matches!(vm.status, VmStatus::Failed(_)));
+        assert!(vm.nic_down.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn test_force_kill_clears_nic_down() {
+        let root = std::env::temp_dir().join(format!("barelab-test-kill-{}", std::process::id()));
+        let paths = AppPaths {
+            config_dir: root.join("machines"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        let (_tx, rx) = watch::channel(Arc::new(HostInfo::default()));
+        let mut app = App::new(paths, rx).unwrap();
+        let cfg: MachineConfig = serde_json::from_str(r#"{"name":"kill-vm"}"#).unwrap();
+        let vm = VmState::new(cfg, &app.paths);
+        app.vms.push(vm);
+        app.selected_index = 0;
+
+        app.vms[0].nic_down.insert("nic0".to_string());
+        app.force_kill_selected().await;
+        assert_eq!(app.vms[0].status, VmStatus::Stopped);
+        assert!(app.vms[0].nic_down.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_toggle_specific_nic_checks_network_existence() {
+        let root =
+            std::env::temp_dir().join(format!("barelab-test-nonic-{}", std::process::id()));
+        let paths = AppPaths {
+            config_dir: root.join("machines"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        let (_tx, rx) = watch::channel(Arc::new(HostInfo::default()));
+        let mut app = App::new(paths, rx).unwrap();
+
+        // VM with no networks
+        let cfg_no_net: MachineConfig =
+            serde_json::from_str(r#"{"name":"no-net-vm","networks":[]}"#).unwrap();
+        let vm_no_net = VmState::new(cfg_no_net, &app.paths);
+        app.vms.push(vm_no_net);
+
+        // VM with one enabled network
+        let cfg_with_net: MachineConfig =
+            serde_json::from_str(r#"{"name":"with-net-vm","networks":[{"model":"virtio-net-pci"}]}"#)
+                .unwrap();
+        let vm_with_net = VmState::new(cfg_with_net, &app.paths);
+        app.vms.push(vm_with_net);
+
+        // VM with one disabled network
+        let cfg_disabled: MachineConfig =
+            serde_json::from_str(r#"{"name":"dis-vm","networks":[{"model":"virtio-net-pci","enabled":false}]}"#)
+                .unwrap();
+        let vm_disabled = VmState::new(cfg_disabled, &app.paths);
+        app.vms.push(vm_disabled);
+
+        // VM with mixed: nic0 disabled, nic1 enabled
+        let cfg_mixed: MachineConfig =
+            serde_json::from_str(r#"{"name":"mixed-vm","networks":[{"model":"virtio-net-pci","enabled":false},{"model":"virtio-net-pci","enabled":true}]}"#)
+                .unwrap();
+        let vm_mixed = VmState::new(cfg_mixed, &app.paths);
+        app.vms.push(vm_mixed);
+
+        // Case 1: VM has no network interfaces
+        app.selected_index = 0;
+        app.toggle_specific_nic(0);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("VM 'no-net-vm' has no network interfaces.")
+        );
+
+        app.toggle_network_link_selected();
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("VM 'no-net-vm' has no network interfaces.")
+        );
+        assert_eq!(app.active_view, ActiveView::FleetDashboard);
+
+        // Case 2: VM has an enabled network, action proceeds to QMP check
+        app.selected_index = 1;
+        app.status_message = None;
+        app.toggle_specific_nic(0);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("VM 'with-net-vm' has no active QMP connection; cannot toggle NIC link.")
+        );
+
+        // Case 3: VM has only disabled network interfaces
+        app.selected_index = 2;
+        app.status_message = None;
+        app.toggle_specific_nic(0);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("NIC 'nic0' on VM 'dis-vm' is disabled.")
+        );
+
+        app.toggle_network_link_selected();
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("VM 'dis-vm' has no enabled network interfaces.")
+        );
+
+        // Case 4: VM has mixed networks; toggle_specific_nic rejects disabled nic0
+        app.selected_index = 3;
+        app.status_message = None;
+        app.toggle_specific_nic(0);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("NIC 'nic0' on VM 'mixed-vm' is disabled.")
+        );
+
+        // toggle_specific_nic on enabled nic1 proceeds to send_selected
+        app.status_message = None;
+        app.toggle_specific_nic(1);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("VM 'mixed-vm' has no active QMP connection; cannot toggle NIC link.")
+        );
+
+        // toggle_network_link_selected targets enabled NIC and checks QMP connection
+        app.status_message = None;
+        app.toggle_network_link_selected();
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("VM 'mixed-vm' is not running or QMP unavailable.")
+        );
+
+        // Index out of bounds should also be a no-op
+        app.status_message = None;
+        app.toggle_specific_nic(5);
+        assert_eq!(app.status_message, None);
 
         let _ = std::fs::remove_dir_all(&root);
     }

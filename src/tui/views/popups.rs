@@ -36,8 +36,13 @@ pub(crate) fn render_nic_toggle_popup(frame: &mut Frame, app: &App, area: Rect) 
 
             let nic_id = format!("nic{}", i);
             let is_up = !vm.nic_down.contains(&nic_id);
-            let state_str = if is_up { "UP" } else { "DOWN" };
-            let state_color = if is_up { Color::Green } else { Color::Red };
+            let (state_str, state_color) = if !net.enabled {
+                ("DISABLED", Color::DarkGray)
+            } else if is_up {
+                ("UP", Color::Green)
+            } else {
+                ("DOWN", Color::Red)
+            };
 
             let port_forward_note = if i == 0 && !vm.config.port_forwards.is_empty() {
                 " [holds port forwards]"

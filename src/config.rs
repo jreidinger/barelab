@@ -170,8 +170,6 @@ fn default_network_type() -> NetworkType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NetworkConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
     #[serde(default = "default_network_type")]
     pub network_type: NetworkType,
     pub tap_ifname: Option<String>,
@@ -191,7 +189,6 @@ fn default_net_model() -> String {
 impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
             network_type: NetworkType::User,
             tap_ifname: None,
             mac: None,
@@ -397,7 +394,7 @@ impl MachineConfig {
     pub fn has_user_nat_network(&self) -> bool {
         self.networks
             .iter()
-            .any(|n| n.enabled && n.network_type == NetworkType::User)
+            .any(|n| n.network_type == NetworkType::User)
     }
 
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {

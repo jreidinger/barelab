@@ -209,7 +209,6 @@ impl NetworkManagerModal {
         };
 
         let nic = NetworkConfig {
-            enabled: true,
             network_type: self.input_type.clone(),
             tap_ifname,
             mac: mac_opt,
@@ -245,14 +244,12 @@ mod tests {
         let mut modal = NetworkManagerModal::new(
             vec![
                 NetworkConfig {
-                    enabled: true,
                     network_type: NetworkType::User,
                     tap_ifname: None,
                     mac: None,
                     model: "virtio-net-pci".to_string(),
                 },
                 NetworkConfig {
-                    enabled: true,
                     network_type: NetworkType::User,
                     tap_ifname: None,
                     mac: None,

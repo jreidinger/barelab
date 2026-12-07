@@ -299,7 +299,7 @@ impl CreateVmForm {
     pub fn has_user_nat_network(&self) -> bool {
         self.networks
             .iter()
-            .any(|n| n.enabled && n.network_type == crate::config::NetworkType::User)
+            .any(|n| n.network_type == crate::config::NetworkType::User)
     }
 
     pub fn port_conflict_warning<'a>(

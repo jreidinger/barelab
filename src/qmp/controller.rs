@@ -102,6 +102,18 @@ impl VmController {
         matches!(*self.state_rx.borrow(), QmpState::Connected(_))
     }
 
+    #[cfg(test)]
+    pub fn mock_connected() -> Self {
+        let (cmd_tx, _cmd_rx) = mpsc::channel(16);
+        let (_state_tx, state_rx) = watch::channel(QmpState::Connected(RunState::Running));
+        let task = tokio::spawn(async {});
+        Self {
+            cmd_tx,
+            state_rx,
+            task,
+        }
+    }
+
     /// Queue a command; the result arrives later as a `CmdOutcome`.
     /// Returns false if the queue is full or the task is gone.
     pub fn send(&self, cmd: VmCmd) -> bool {

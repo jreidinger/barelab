@@ -36,9 +36,7 @@ pub(crate) fn render_nic_toggle_popup(frame: &mut Frame, app: &App, area: Rect) 
 
             let nic_id = format!("nic{}", i);
             let is_up = !vm.nic_down.contains(&nic_id);
-            let (state_str, state_color) = if !net.enabled {
-                ("DISABLED", Color::DarkGray)
-            } else if is_up {
+            let (state_str, state_color) = if is_up {
                 ("UP", Color::Green)
             } else {
                 ("DOWN", Color::Red)

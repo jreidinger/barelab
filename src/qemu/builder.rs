@@ -205,17 +205,10 @@ fn append_boot_args(args: &mut Vec<String>, config: &MachineConfig) {
 }
 
 fn append_network_args(args: &mut Vec<String>, config: &MachineConfig) {
-    let enabled_networks: Vec<(usize, &crate::config::NetworkConfig)> = config
-        .networks
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.enabled)
-        .collect();
-
-    if !enabled_networks.is_empty() {
+    if !config.networks.is_empty() {
         let mut first_user_idx = None;
 
-        for (i, net) in &enabled_networks {
+        for (i, net) in config.networks.iter().enumerate() {
             let netdev_id = format!("net{}", i);
             let nic_id = format!("nic{}", i);
 
@@ -228,7 +221,7 @@ fn append_network_args(args: &mut Vec<String>, config: &MachineConfig) {
 
                     // Attach port forwards to the first user network
                     if first_user_idx.is_none() {
-                        first_user_idx = Some(*i);
+                        first_user_idx = Some(i);
                         for pf in &config.port_forwards {
                             netdev_spec.push_str(&format!(
                                 ",hostfwd={}::{}-:{}",
@@ -557,14 +550,12 @@ mod tests {
             ],
             networks: vec![
                 crate::config::NetworkConfig {
-                    enabled: true,
                     network_type: crate::config::NetworkType::User,
                     tap_ifname: None,
                     mac: Some("52:54:00:12:34:56".to_string()),
                     model: "virtio-net-pci".to_string(),
                 },
                 crate::config::NetworkConfig {
-                    enabled: true,
                     network_type: crate::config::NetworkType::Isolated,
                     tap_ifname: None,
                     mac: None,
@@ -759,7 +750,6 @@ mod tests {
             boot_order: None,
             drives: vec![],
             networks: vec![crate::config::NetworkConfig {
-                enabled: true,
                 network_type: crate::config::NetworkType::Tap,
                 tap_ifname: Some("tap12".to_string()),
                 mac: None,

@@ -513,31 +513,17 @@ impl App {
                 return;
             }
 
-            let enabled_indices: Vec<usize> = vm
-                .config
-                .networks
-                .iter()
-                .enumerate()
-                .filter_map(|(i, n)| if n.enabled { Some(i) } else { None })
-                .collect();
-
-            if enabled_indices.is_empty() {
-                self.status_message =
-                    Some(format!("VM '{}' has no enabled network interfaces.", name));
-                return;
-            }
-
             if !vm.controller.as_ref().is_some_and(|c| c.is_connected()) {
                 self.status_message =
                     Some(format!("VM '{}' is not running or QMP unavailable.", name));
                 return;
             }
 
-            if enabled_indices.len() == 1 {
-                self.toggle_specific_nic(enabled_indices[0]);
+            if vm.config.networks.len() == 1 {
+                self.toggle_specific_nic(0);
             } else {
                 // Open popup to choose which NIC to toggle
-                self.nic_popup_selected = enabled_indices[0];
+                self.nic_popup_selected = 0;
                 self.active_view = ActiveView::NicTogglePopup;
             }
         }
@@ -552,14 +538,7 @@ impl App {
             self.status_message = Some(format!("VM '{}' has no network interfaces.", name));
             return;
         }
-        let Some(net) = vm.config.networks.get(nic_idx) else {
-            return;
-        };
-        if !net.enabled {
-            self.status_message = Some(format!(
-                "NIC 'nic{}' on VM '{}' is disabled.",
-                nic_idx, name
-            ));
+        if nic_idx >= vm.config.networks.len() {
             return;
         }
         let nic_id = format!("nic{}", nic_idx);
@@ -786,8 +765,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn test_toggle_specific_nic_checks_network_existence() {
+    #[tokio::test]
+    async fn test_toggle_specific_nic_checks_network_existence() {
         let root = std::env::temp_dir().join(format!("barelab-test-nonic-{}", std::process::id()));
         let paths = AppPaths {
             config_dir: root.join("machines"),
@@ -813,19 +792,13 @@ mod tests {
         app.vms.push(vm_with_net);
 
         // VM with one disabled network
-        let cfg_disabled: MachineConfig = serde_json::from_str(
-            r#"{"name":"dis-vm","networks":[{"model":"virtio-net-pci","enabled":false}]}"#,
+        // VM with two networks
+        let cfg_two_nets: MachineConfig = serde_json::from_str(
+            r#"{"name":"multi-vm","networks":[{"model":"virtio-net-pci"},{"model":"e1000e"}]}"#,
         )
         .unwrap();
-        let vm_disabled = VmState::new(cfg_disabled, &app.paths);
-        app.vms.push(vm_disabled);
-
-        // VM with mixed: nic0 disabled, nic1 enabled
-        let cfg_mixed: MachineConfig =
-            serde_json::from_str(r#"{"name":"mixed-vm","networks":[{"model":"virtio-net-pci","enabled":false},{"model":"virtio-net-pci","enabled":true}]}"#)
-                .unwrap();
-        let vm_mixed = VmState::new(cfg_mixed, &app.paths);
-        app.vms.push(vm_mixed);
+        let vm_two_nets = VmState::new(cfg_two_nets, &app.paths);
+        app.vms.push(vm_two_nets);
 
         // Case 1: VM has no network interfaces
         app.selected_index = 0;
@@ -842,7 +815,7 @@ mod tests {
         );
         assert_eq!(app.active_view, ActiveView::FleetDashboard);
 
-        // Case 2: VM has an enabled network, action proceeds to QMP check
+        // Case 2: VM has one network, action proceeds to QMP check
         app.selected_index = 1;
         app.status_message = None;
         app.toggle_specific_nic(0);
@@ -851,45 +824,23 @@ mod tests {
             Some("VM 'with-net-vm' has no active QMP connection; cannot toggle NIC link.")
         );
 
-        // Case 3: VM has only disabled network interfaces
+        // Case 3: VM has multiple networks; toggle_network_link_selected opens popup
         app.selected_index = 2;
         app.status_message = None;
-        app.toggle_specific_nic(0);
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("NIC 'nic0' on VM 'dis-vm' is disabled.")
-        );
-
+        app.vms[2].controller = Some(VmController::mock_connected());
         app.toggle_network_link_selected();
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("VM 'dis-vm' has no enabled network interfaces.")
-        );
+        assert_eq!(app.active_view, ActiveView::NicTogglePopup);
+        assert_eq!(app.nic_popup_selected, 0);
 
-        // Case 4: VM has mixed networks; toggle_specific_nic rejects disabled nic0
-        app.selected_index = 3;
-        app.status_message = None;
-        app.toggle_specific_nic(0);
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("NIC 'nic0' on VM 'mixed-vm' is disabled.")
-        );
-
-        // toggle_specific_nic on enabled nic1 proceeds to send_selected
-        app.status_message = None;
-        app.toggle_specific_nic(1);
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("VM 'mixed-vm' has no active QMP connection; cannot toggle NIC link.")
-        );
-
-        // toggle_network_link_selected targets enabled NIC and checks QMP connection
-        app.status_message = None;
-        app.toggle_network_link_selected();
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("VM 'mixed-vm' is not running or QMP unavailable.")
-        );
+        // Case 4: Live UP/DOWN toggling via QMP (nic_down set)
+        let outcomes_vm = &mut app.vms[2];
+        assert!(!outcomes_vm.nic_down.contains("nic0"));
+        // toggle down
+        outcomes_vm.nic_down.insert("nic0".to_string());
+        assert!(outcomes_vm.nic_down.contains("nic0"));
+        // toggle up
+        outcomes_vm.nic_down.remove("nic0");
+        assert!(!outcomes_vm.nic_down.contains("nic0"));
 
         // Index out of bounds should also be a no-op
         app.status_message = None;

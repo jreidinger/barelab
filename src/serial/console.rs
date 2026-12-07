@@ -22,16 +22,13 @@ const SCROLLBACK_ROWS: usize = 5000;
 pub const MIN_COLS: u16 = 80;
 pub const MIN_ROWS: u16 = 24;
 
-/// Signalled whenever any console receives output, so the UI can redraw
-/// immediately instead of waiting for its next tick.
-pub static SERIAL_ACTIVITY: Notify = Notify::const_new();
-
 #[derive(Clone)]
 pub struct SerialConsole {
     term: Arc<Mutex<Option<vt100::Parser>>>,
     writer: Arc<tokio::sync::Mutex<Option<OwnedWriteHalf>>>,
     /// True while a connect/read task is alive, so reconnects never create a second reader.
     active: Arc<AtomicBool>,
+    pub activity: Arc<Notify>,
 }
 
 pub struct TerminalGuard<'a> {
@@ -66,6 +63,7 @@ impl SerialConsole {
             term: Arc::new(Mutex::new(None)),
             writer: Arc::new(tokio::sync::Mutex::new(None)),
             active: Arc::new(AtomicBool::new(false)),
+            activity: Arc::new(Notify::new()),
         }
     }
 
@@ -112,7 +110,7 @@ impl SerialConsole {
         let mut term = self.term.lock().unwrap();
         let parser = term.get_or_insert_with(|| new_parser(MIN_ROWS, MIN_COLS));
         parser.process(bytes);
-        SERIAL_ACTIVITY.notify_one();
+        self.activity.notify_one();
     }
 
     pub async fn write_bytes(&self, bytes: &[u8]) -> Result<()> {

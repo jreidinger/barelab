@@ -118,8 +118,7 @@ impl QemuRunner {
                     }
                     drop(last_error);
                     self.child = None;
-                    // swtpm terminates on its own (ctrl `terminate`); tokio reaps it.
-                    self.swtpm_child = None;
+                    self.cleanup_swtpm_if_dead_qemu();
                     // Preview should reflect the config again, not the last launch.
                     *self.last_command.lock().unwrap() = None;
                     let _ = fs::remove_file(&self.pid_file);
@@ -128,6 +127,7 @@ impl QemuRunner {
                 Err(e) => {
                     tracing::warn!(vm = %self.name, error = %e, "Failed to wait on QEMU child");
                     self.child = None;
+                    self.cleanup_swtpm_if_dead_qemu();
                     false
                 }
             }
@@ -143,12 +143,25 @@ impl QemuRunner {
                     } else {
                         // Stale pid file or dead process: clean up once
                         self.cleanup_runtime_artifacts();
+                        self.cleanup_swtpm_if_dead_qemu();
                         false
                     }
                 }
-                Err(_) => false,
+                Err(_) => {
+                    self.cleanup_swtpm_if_dead_qemu();
+                    false
+                }
             }
         }
+    }
+
+    fn cleanup_swtpm_if_dead_qemu(&mut self) {
+        if let Some(mut swtpm) = self.swtpm_child.take() {
+            if swtpm.try_wait().ok().flatten().is_none() {
+                let _ = swtpm.start_kill();
+            }
+        }
+        let _ = fs::remove_file(&self.tpm_socket);
     }
 
     /// Removes pid file, QMP socket, and serial socket.

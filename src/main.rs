@@ -1,6 +1,6 @@
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
-use futures::StreamExt;
+use futures_util::StreamExt;
 use ratatui::Terminal;
 use std::time::Duration;
 use tokio::signal::unix::{signal, SignalKind};
@@ -104,7 +104,13 @@ async fn run_app<B: ratatui::backend::Backend>(
                     redraw = true;
                 }
             }
-            _ = serial::console::SERIAL_ACTIVITY.notified(),
+            _ = async {
+                if let Some(vm) = app.vms.get(app.selected_index) {
+                    vm.serial.activity.notified().await;
+                } else {
+                    futures_util::future::pending::<()>().await;
+                }
+            },
                 if matches!(
                     app.active_view,
                     tui::app::ActiveView::SerialViewer | tui::app::ActiveView::InteractiveConsole

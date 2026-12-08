@@ -26,6 +26,7 @@ pub enum ActiveView {
     NetworkManager,
     NicTogglePopup,
     CommandInspect,
+    HelpPopup,
 }
 
 /// What the dashboard shows for a VM. Derived each tick from the process state

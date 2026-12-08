@@ -155,12 +155,8 @@ pub(crate) async fn handle_serial_view_keys(app: &mut App, key: KeyEvent) {
     let max = app.serial_scroll_max.get();
     let page = app.serial_page.get();
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') => {
-            app.serial_scroll = app.serial_scroll.saturating_add(1).min(max)
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            app.serial_scroll = app.serial_scroll.saturating_sub(1)
-        }
+        KeyCode::Up => app.serial_scroll = app.serial_scroll.saturating_add(1).min(max),
+        KeyCode::Down => app.serial_scroll = app.serial_scroll.saturating_sub(1),
         KeyCode::PageUp => app.serial_scroll = app.serial_scroll.saturating_add(page).min(max),
         KeyCode::PageDown => app.serial_scroll = app.serial_scroll.saturating_sub(page),
         KeyCode::Home | KeyCode::Char('g') => app.serial_scroll = max,

@@ -433,6 +433,9 @@ pub(crate) async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
         KeyCode::Char('u') | KeyCode::Char('U') => {
             app.reset_nvram_selected();
         }
+        KeyCode::Char('?') => {
+            app.active_view = ActiveView::HelpPopup;
+        }
         _ => {}
     }
 }

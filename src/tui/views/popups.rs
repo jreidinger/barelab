@@ -98,7 +98,7 @@ pub(crate) fn render_command_inspect_popup(frame: &mut Frame, app: &App, area: R
         let block = Block::default()
             .borders(Borders::ALL)
             .title(format!(" Full QEMU Command: [{}] ", vm.config.name))
-            .style(Style::default().fg(Color::Cyan));
+            .style(Style::default().fg(app.theme.border_normal));
 
         let popup_width = 110.min(area.width.saturating_sub(4)).max(20);
         let popup_height = 20.min(area.height.saturating_sub(4)).max(6);
@@ -155,10 +155,10 @@ pub(crate) async fn handle_nic_toggle_popup_keys(app: &mut App, key: KeyEvent) {
         KeyCode::Esc => {
             app.active_view = ActiveView::FleetDashboard;
         }
-        KeyCode::Down | KeyCode::Char('j') => {
+        KeyCode::Down => {
             app.nic_popup_selected = (app.nic_popup_selected + 1) % nic_count;
         }
-        KeyCode::Up | KeyCode::Char('k') => {
+        KeyCode::Up => {
             if app.nic_popup_selected == 0 {
                 app.nic_popup_selected = nic_count - 1;
             } else {
@@ -185,11 +185,98 @@ pub(crate) async fn handle_command_inspect_keys(app: &mut App, key: KeyEvent) {
             app.cmd_inspect_scroll = 0;
             app.active_view = ActiveView::FleetDashboard;
         }
-        KeyCode::Down | KeyCode::PageDown | KeyCode::Char('j') => {
+        KeyCode::Down | KeyCode::PageDown => {
             app.cmd_inspect_scroll = app.cmd_inspect_scroll.saturating_add(2);
         }
-        KeyCode::Up | KeyCode::PageUp | KeyCode::Char('k') => {
+        KeyCode::Up | KeyCode::PageUp => {
             app.cmd_inspect_scroll = app.cmd_inspect_scroll.saturating_sub(2);
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn render_help_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Keyboard Shortcuts ")
+        .style(Style::default().fg(app.theme.border_normal));
+
+    let popup_width = 72.min(area.width.saturating_sub(4)).max(30);
+    let popup_height = 20.min(area.height.saturating_sub(2)).max(10);
+    let popup_area = crate::tui::views::centered_rect(area, popup_width, popup_height);
+
+    frame.render_widget(Clear, popup_area);
+
+    let key_style = Style::default()
+        .fg(app.theme.accent_cyan)
+        .add_modifier(Modifier::BOLD);
+    let desc_style = Style::default().fg(app.theme.fg_primary);
+    let sec_style = Style::default()
+        .fg(app.theme.accent_yellow)
+        .add_modifier(Modifier::BOLD);
+
+    let lines = vec![
+        Line::from(Span::styled("Navigation & Selection", sec_style)),
+        Line::from(vec![
+            Span::styled("  ↑ / ↓           ", key_style),
+            Span::styled("Select previous / next VM", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  v               ", key_style),
+            Span::styled("Open serial console viewer", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  i               ", key_style),
+            Span::styled("Open interactive serial console", desc_style),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled("VM Lifecycle & Control", sec_style)),
+        Line::from(vec![
+            Span::styled("  s / d           ", key_style),
+            Span::styled("Start VM / ACPI Stop (graceful shutdown)", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  k / p           ", key_style),
+            Span::styled("Force-kill VM / Pause or Resume VM", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  n / g           ", key_style),
+            Span::styled("Toggle NIC link / Launch SPICE viewer", desc_style),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled("Configuration & Troubleshooting", sec_style)),
+        Line::from(vec![
+            Span::styled("  c / e           ", key_style),
+            Span::styled("Create new VM / Edit selected VM", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  u / o           ", key_style),
+            Span::styled("Reset UEFI NVRAM / Inspect QEMU command", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  t / r           ", key_style),
+            Span::styled("Toggle color theme / Reload configs from disk", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  ? / q           ", key_style),
+            Span::styled("Toggle this help popup / Quit barelab", desc_style),
+        ]),
+    ];
+
+    let p = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
+    frame.render_widget(p, popup_area);
+}
+
+pub(crate) async fn handle_help_popup_keys(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc
+        | KeyCode::Char('?')
+        | KeyCode::Char('q')
+        | KeyCode::Char('Q')
+        | KeyCode::Enter => {
+            app.active_view = ActiveView::FleetDashboard;
         }
         _ => {}
     }

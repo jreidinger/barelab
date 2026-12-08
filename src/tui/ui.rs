@@ -66,6 +66,10 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             dashboard::render_dashboard(frame, app, chunks[1]);
             popups::render_command_inspect_popup(frame, app, frame.area());
         }
+        ActiveView::HelpPopup => {
+            dashboard::render_dashboard(frame, app, chunks[1]);
+            popups::render_help_popup(frame, app, frame.area());
+        }
     }
 
     render_status_bar(frame, app, chunks[2]);
@@ -181,6 +185,9 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         ActiveView::InteractiveConsole => {
             "Interactive Console: Keystrokes forwarded to guest. Press [Ctrl-]] or [F12] to exit.".to_string()
         }
+        ActiveView::HelpPopup => {
+            "Keyboard shortcuts & keybinding reference. Press [Esc] or [?] to close.".to_string()
+        }
     };
 
     let status_p = Paragraph::new(Span::styled(
@@ -190,23 +197,51 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(status_p, area);
 }
 
-fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let help_text: String = match app.active_view {
-        ActiveView::FleetDashboard => {
-            let u_hint = if app
-                .vms
-                .get(app.selected_index)
-                .is_some_and(|v| app.paths.vars_path(&v.config.name).exists())
-            {
+fn dashboard_footer_text(app: &App) -> String {
+    if let Some(vm) = app.vms.get(app.selected_index) {
+        let is_running = matches!(
+            vm.status,
+            VmStatus::Starting | VmStatus::NoQmp | VmStatus::Qemu(_)
+        );
+        if is_running {
+            let pause_label = if vm.status == VmStatus::Qemu(RunState::Paused) {
+                "Resume"
+            } else {
+                "Pause"
+            };
+            let net_hint = if !vm.config.networks.is_empty() {
+                "  [n] Net Link"
+            } else {
+                ""
+            };
+            let extra_hint = if vm.config.spice.as_ref().is_some_and(|s| s.enabled) {
+                "  [g] SPICE"
+            } else {
+                "  [v] Serial"
+            };
+            format!(
+                "[d] Stop  [k] Kill  [p] {}{}{}  [?] Help  [q] Quit",
+                pause_label, net_hint, extra_hint
+            )
+        } else {
+            let u_hint = if app.paths.vars_path(&vm.config.name).exists() {
                 "  [u] Reset NVRAM"
             } else {
                 ""
             };
             format!(
-                "[c] Create  [e] Edit  [t] Theme  [s] Start  [d] Shutdown  [k] Kill  [p] Pause  [n] Net Link{}  [g] SPICE  [o] QEMU Cmd  [v] Serial  [i] Interactive  [r] Reload  [q] Quit",
+                "[s] Start  [e] Edit  [c] Create  [v] Serial{}  [?] Help  [q] Quit",
                 u_hint
             )
         }
+    } else {
+        "[c] Create  [?] Help  [q] Quit".to_string()
+    }
+}
+
+fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let help_text: String = match app.active_view {
+        ActiveView::FleetDashboard => dashboard_footer_text(app),
         ActiveView::CommandInspect => {
             "[Esc / o / Enter] Close Command Inspection Window".to_string()
         }
@@ -238,6 +273,9 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         ActiveView::NicTogglePopup => {
             "[↑/↓] Select NIC  [Enter/Space] Toggle Link  [Esc] Cancel".to_string()
         }
+        ActiveView::HelpPopup => {
+            "[Esc / ? / Enter] Close Help Window".to_string()
+        }
     };
 
     let p = Paragraph::new(Span::styled(
@@ -247,4 +285,99 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     .alignment(Alignment::Center);
 
     frame.render_widget(p, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{MachineConfig, NetworkConfig, SpiceConfig};
+    use crate::paths::AppPaths;
+    use crate::tui::app::VmState;
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    #[test]
+    fn test_dashboard_footer_text_states() {
+        let root = std::env::temp_dir().join(format!("barelab-ui-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config_dir: root.join("machines"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        let _ = std::fs::create_dir_all(&paths.config_dir);
+        let (_tx, rx) = watch::channel(Arc::new(crate::host_info::HostInfo::default()));
+        let mut app = App::new(paths, rx).unwrap();
+
+        // 1. Empty fleet
+        let empty_footer = dashboard_footer_text(&app);
+        assert_eq!(empty_footer, "[c] Create  [?] Help  [q] Quit");
+        assert!(empty_footer.len() <= 80);
+
+        // Add a machine
+        let mut cfg = MachineConfig {
+            name: "test-vm".to_string(),
+            arch: "x86_64".to_string(),
+            firmware: crate::config::Firmware::Bios,
+            vcpu: 2,
+            memory_mib: 2048,
+            boot_order: None,
+            drives: vec![],
+            networks: vec![NetworkConfig::default()],
+            port_forwards: vec![],
+            spice: Some(SpiceConfig {
+                enabled: true,
+                port: 5900,
+            }),
+            tpm_enabled: false,
+            ipmi_bmc: false,
+            watchdog: false,
+        };
+        app.vms.push(VmState::new(cfg.clone(), &app.paths));
+
+        // 2. Stopped VM
+        let stopped_footer = dashboard_footer_text(&app);
+        assert!(stopped_footer.contains("[s] Start"));
+        assert!(stopped_footer.contains("[e] Edit"));
+        assert!(stopped_footer.contains("[c] Create"));
+        assert!(stopped_footer.contains("[v] Serial"));
+        assert!(stopped_footer.contains("[?] Help"));
+        assert!(!stopped_footer.contains("[d] Stop"));
+        assert!(!stopped_footer.contains("[k] Kill"));
+        assert!(stopped_footer.len() <= 80);
+
+        // 3. Running VM
+        app.vms[0].status = VmStatus::Qemu(RunState::Running);
+        let running_footer = dashboard_footer_text(&app);
+        assert!(running_footer.contains("[d] Stop"));
+        assert!(running_footer.contains("[k] Kill"));
+        assert!(running_footer.contains("[p] Pause"));
+        assert!(running_footer.contains("[n] Net Link"));
+        assert!(running_footer.contains("[g] SPICE"));
+        assert!(running_footer.contains("[?] Help"));
+        assert!(!running_footer.contains("[s] Start"));
+        assert!(!running_footer.contains("[e] Edit"));
+        assert!(running_footer.len() <= 80);
+
+        // 4. Paused VM
+        app.vms[0].status = VmStatus::Qemu(RunState::Paused);
+        let paused_footer = dashboard_footer_text(&app);
+        assert!(paused_footer.contains("[p] Resume"));
+        assert!(paused_footer.contains("[?] Help"));
+        assert!(paused_footer.len() <= 80);
+
+        // 5. Running VM without networks or spice
+        cfg.networks.clear();
+        cfg.spice = None;
+        app.vms[0].config = cfg;
+        let minimal_running = dashboard_footer_text(&app);
+        assert!(!minimal_running.contains("[n] Net Link"));
+        assert!(!minimal_running.contains("[g] SPICE"));
+        assert!(minimal_running.contains("[v] Serial"));
+        assert!(minimal_running.contains("[d] Stop"));
+        assert!(minimal_running.contains("[?] Help"));
+        assert!(minimal_running.len() <= 80);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

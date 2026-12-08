@@ -16,5 +16,6 @@ pub async fn handle_key_event(app: &mut App, key: KeyEvent) {
         ActiveView::NetworkManager => network::handle_network_manager_keys(app, key).await,
         ActiveView::NicTogglePopup => popups::handle_nic_toggle_popup_keys(app, key).await,
         ActiveView::CommandInspect => popups::handle_command_inspect_keys(app, key).await,
+        ActiveView::HelpPopup => popups::handle_help_popup_keys(app, key).await,
     }
 }

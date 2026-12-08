@@ -572,8 +572,7 @@ impl App {
                 ));
             }
             Err(e) => {
-                self.status_message =
-                    Some(format!("Failed to reset NVRAM for '{}': {}", name, e));
+                self.status_message = Some(format!("Failed to reset NVRAM for '{}': {}", name, e));
             }
         }
     }
@@ -852,8 +851,7 @@ mod tests {
 
     #[test]
     fn test_reset_nvram_selected() {
-        let root =
-            std::env::temp_dir().join(format!("barelab-test-nvram-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("barelab-test-nvram-{}", std::process::id()));
         let paths = AppPaths {
             config_dir: root.join("machines"),
             runtime_dir: root.join("run"),

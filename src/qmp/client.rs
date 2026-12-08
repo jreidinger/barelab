@@ -23,11 +23,9 @@ async fn with_timeout<T>(
     dur: Duration,
     fut: impl Future<Output = Result<T, QmpError>>,
 ) -> Result<T, QmpError> {
-    timeout(dur, fut)
-        .await
-        .map_err(|_| QmpError::Timeout {
-            what: what.to_string(),
-        })?
+    timeout(dur, fut).await.map_err(|_| QmpError::Timeout {
+        what: what.to_string(),
+    })?
 }
 
 fn parse(line: &str) -> Result<QmpMessage, QmpError> {
@@ -216,7 +214,9 @@ mod tests {
 
             // Respond with QMP error
             writer
-                .write_all(b"{\"error\": {\"class\": \"GenericError\", \"desc\": \"Device not found\"}}\n")
+                .write_all(
+                    b"{\"error\": {\"class\": \"GenericError\", \"desc\": \"Device not found\"}}\n",
+                )
                 .await
                 .unwrap();
         });
@@ -238,7 +238,10 @@ mod tests {
         let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
         let server = tokio::spawn(async move {
             // Send malformed non-JSON greeting line
-            server_stream.write_all(b"this is not valid json\n").await.unwrap();
+            server_stream
+                .write_all(b"this is not valid json\n")
+                .await
+                .unwrap();
         });
 
         let res = QmpClient::from_stream(client_stream).await;

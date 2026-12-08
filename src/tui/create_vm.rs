@@ -306,12 +306,19 @@ impl CreateVmForm {
         &self,
         other_machines: impl IntoIterator<Item = &'a MachineConfig> + Clone,
     ) -> Option<String> {
+        if !self.has_user_nat_network() {
+            return None;
+        }
+
         for pf in &self.port_forwards {
             for other in other_machines.clone() {
                 if let WizardMode::Edit { original_name } = &self.mode {
                     if &other.name == original_name {
                         continue;
                     }
+                }
+                if !other.has_user_nat_network() {
+                    continue;
                 }
                 if other
                     .port_forwards
@@ -886,7 +893,7 @@ mod tests {
                 overlay: false,
                 readonly: false,
             }],
-            networks: vec![],
+            networks: vec![NetworkConfig::default()],
             port_forwards: vec![PortForward {
                 host: 2222,
                 guest: 22,
@@ -915,6 +922,20 @@ mod tests {
         // Port conflict detected (host 2222)
         let port_warn = form.port_conflict_warning(std::slice::from_ref(&other_vm));
         assert!(port_warn.is_some());
+
+        // If other machine lacks User NAT, its dormant port forward rules are skipped
+        let mut dormant_other = other_vm.clone();
+        dormant_other.networks.clear();
+        assert!(form
+            .port_conflict_warning(std::slice::from_ref(&dormant_other))
+            .is_none());
+
+        // Without User NAT network, port conflict warning is suppressed
+        form.networks.clear();
+        assert!(form
+            .port_conflict_warning(std::slice::from_ref(&other_vm))
+            .is_none());
+        form.networks = vec![NetworkConfig::default()];
 
         // SPICE port allocation & conflict
         form.spice_port = 5900;

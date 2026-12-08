@@ -536,6 +536,28 @@ mod tests {
         assert!(invalid(
             r#"{"name":"a","port_forwards":[{"host":2222,"guest":22},{"host":2222,"guest":80}]}"#
         ));
+        assert!(!invalid(
+            r#"{"name":"a","networks":[],"port_forwards":[{"host":2222,"guest":22}]}"#
+        ));
+        assert!(!invalid(
+            r#"{"name":"a","networks":[{"network_type":"isolated"}],"port_forwards":[{"host":2222,"guest":22}]}"#
+        ));
+        assert!(!invalid(
+            r#"{"name":"a","networks":[{"network_type":"user"}],"port_forwards":[{"host":2222,"guest":22}]}"#
+        ));
+
+        // Invalid port numbers still fail even without user NAT network
+        assert!(invalid(
+            r#"{"name":"a","networks":[],"port_forwards":[{"host":0,"guest":22}]}"#
+        ));
+
+        // Dormant port forward rules stay in the config
+        let no_net: MachineConfig = serde_json::from_str(
+            r#"{"name":"a","networks":[],"port_forwards":[{"host":2222,"guest":22}]}"#,
+        )
+        .unwrap();
+        assert!(no_net.validate().is_ok());
+        assert_eq!(no_net.port_forwards.len(), 1);
         assert!(invalid(r#"{"name":"a","drives":[{"path":""}]}"#));
         assert!(invalid(
             r#"{"name":"a","drives":[{"path":"/x","sector_size":1000}]}"#

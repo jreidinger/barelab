@@ -120,9 +120,10 @@ impl PortForwardModal {
             });
 
             let in_other_vm = self.other_machines.iter().any(|m| {
-                m.port_forwards
-                    .iter()
-                    .any(|pf| pf.host == candidate && pf.proto == proto)
+                m.has_user_nat_network()
+                    && m.port_forwards
+                        .iter()
+                        .any(|pf| pf.host == candidate && pf.proto == proto)
             });
 
             let host_bound = if proto == Protocol::Tcp {
@@ -150,6 +151,9 @@ impl PortForwardModal {
         }
 
         for m in &self.other_machines {
+            if !m.has_user_nat_network() {
+                continue;
+            }
             for pf in &m.port_forwards {
                 if pf.host == port && pf.proto == proto {
                     return Some(format!(

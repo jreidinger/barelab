@@ -145,35 +145,135 @@ pub(crate) fn render_vm_table(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(table, area);
 }
 
-pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect) {
-    let details_h = 10u16.min(area.height.saturating_sub(6)).max(4);
+fn visual_line_count(lines: &[Line<'_>], width: u16) -> usize {
+    if width == 0 {
+        return lines.len();
+    }
+    let w = width as usize;
+    let mut count = 0;
+    for line in lines {
+        let mut cur_line_w = 0;
+        let mut line_rows = 1;
+        for span in &line.spans {
+            for word in span.content.split_inclusive(' ') {
+                let word_w = word.chars().count();
+                if cur_line_w + word_w <= w {
+                    cur_line_w += word_w;
+                } else if cur_line_w == 0 {
+                    let rows = word_w.div_ceil(w);
+                    line_rows += rows.saturating_sub(1);
+                    cur_line_w = word_w % w;
+                } else {
+                    line_rows += 1;
+                    if word_w <= w {
+                        cur_line_w = word_w;
+                    } else {
+                        let rows = word_w.div_ceil(w);
+                        line_rows += rows.saturating_sub(1);
+                        cur_line_w = word_w % w;
+                    }
+                }
+            }
+        }
+        count += line_rows;
+    }
+    count
+}
+
+pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &mut App, area: Rect) {
+    let details_text = build_vm_details(app);
+    let inner_width = area.width.saturating_sub(2);
+    let total_lines = visual_line_count(&details_text, inner_width);
+
+    // Allocate flexible height: give details what it needs up to half of available height
+    let details_needed = (total_lines as u16 + 2).max(4);
+    let max_details = (area.height / 2).max(8).min(area.height.saturating_sub(6));
+    let details_h = details_needed.min(max_details).max(4);
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(details_h), Constraint::Min(4)])
         .split(area);
 
+    let visible_lines = details_h.saturating_sub(2) as usize;
+    let has_more = total_lines > visible_lines;
+    let max_scroll = total_lines.saturating_sub(visible_lines) as u16;
+    app.details_scroll = app.details_scroll.min(max_scroll);
+    let scroll = app.details_scroll;
+
     // Selected VM Details Card
+    let details_title = if has_more {
+        let scroll_hint = if chunks[0].width >= 42 {
+            " (Scroll: { / }) "
+        } else {
+            " ({/}) "
+        };
+        if scroll == 0 {
+            let more = total_lines.saturating_sub(visible_lines);
+            format!(" Selected VM [↓+{}] {}", more, scroll_hint.trim_start())
+        } else if scroll >= max_scroll {
+            format!(" Selected VM [↑+{}] {}", scroll, scroll_hint.trim_start())
+        } else {
+            format!(
+                " Selected VM [↕+{}/{}] {}",
+                scroll,
+                max_scroll,
+                scroll_hint.trim_start()
+            )
+        }
+    } else {
+        " Selected VM ".to_string()
+    };
+
     let details_block = Block::default()
         .borders(Borders::ALL)
-        .title(" Selected VM Configuration ")
-        .style(Style::default().fg(app.theme.border_normal));
+        .title(details_title)
+        .style(Style::default().fg(if has_more {
+            app.theme.border_focused
+        } else {
+            app.theme.border_normal
+        }));
 
-    let details_text = build_vm_details(app);
     let details_p = Paragraph::new(details_text)
         .block(details_block)
+        .scroll((scroll, 0))
         .wrap(Wrap { trim: true });
     frame.render_widget(details_p, chunks[0]);
 
     // Testbed Guidance & Quick Tips Card
     let guidance_lines = guidance::build_testbed_guidance(app);
+    let guidance_inner_w = chunks[1].width.saturating_sub(2);
+    let guidance_inner_h = chunks[1].height.saturating_sub(2) as usize;
+    let total_guidance_lines = visual_line_count(&guidance_lines, guidance_inner_w);
+    let max_guidance_scroll = total_guidance_lines.saturating_sub(guidance_inner_h) as u16;
+    app.guidance_scroll = app.guidance_scroll.min(max_guidance_scroll);
+    let guidance_scroll = app.guidance_scroll;
 
-    let guidance_title = if app.guidance_scroll > 0 {
-        format!(
-            " Bare-Metal Testbed Guidance [Scroll: +{}] (Scroll: [ / ] or PgUp/PgDn) ",
-            app.guidance_scroll
-        )
+    let guidance_title = if max_guidance_scroll > 0 {
+        let scroll_hint = if chunks[1].width >= 46 {
+            " (Scroll: [ / ] or PgUp/PgDn) "
+        } else {
+            " ([/]) "
+        };
+        if guidance_scroll == 0 {
+            let more = total_guidance_lines.saturating_sub(guidance_inner_h);
+            format!(" Guidance [↓+{}] {}", more, scroll_hint.trim_start())
+        } else if guidance_scroll >= max_guidance_scroll {
+            format!(
+                " Guidance [↑+{}] {}",
+                guidance_scroll,
+                scroll_hint.trim_start()
+            )
+        } else {
+            format!(
+                " Guidance [↕+{}/{}] {}",
+                guidance_scroll,
+                max_guidance_scroll,
+                scroll_hint.trim_start()
+            )
+        }
     } else {
-        " Bare-Metal Testbed Guidance & Server Tips (Scroll: [ / ] or PgUp/PgDn) ".to_string()
+        " Guidance & Server Tips ".to_string()
     };
     let guidance_block = Block::default()
         .borders(Borders::ALL)
@@ -182,12 +282,12 @@ pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App,
 
     let guidance_p = Paragraph::new(guidance_lines)
         .block(guidance_block)
-        .scroll((app.guidance_scroll, 0))
+        .scroll((guidance_scroll, 0))
         .wrap(Wrap { trim: false });
     frame.render_widget(guidance_p, chunks[1]);
 }
 
-fn build_vm_details(app: &App) -> Vec<Line<'_>> {
+fn build_vm_details(app: &App) -> Vec<Line<'static>> {
     if let Some(vm) = app.vms.get(app.selected_index) {
         let mut lines = Vec::new();
 
@@ -201,7 +301,7 @@ fn build_vm_details(app: &App) -> Vec<Line<'_>> {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                &vm.config.name,
+                vm.config.name.clone(),
                 Style::default()
                     .fg(app.theme.fg_primary)
                     .add_modifier(Modifier::BOLD),
@@ -395,10 +495,18 @@ pub(crate) async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
         KeyCode::Up => {
             app.select_prev();
             app.guidance_scroll = 0;
+            app.details_scroll = 0;
         }
         KeyCode::Down => {
             app.select_next();
             app.guidance_scroll = 0;
+            app.details_scroll = 0;
+        }
+        KeyCode::Char('{') | KeyCode::Char('<') => {
+            app.details_scroll = app.details_scroll.saturating_sub(2);
+        }
+        KeyCode::Char('}') | KeyCode::Char('>') => {
+            app.details_scroll = app.details_scroll.saturating_add(2);
         }
         KeyCode::PageDown | KeyCode::Char(']') => {
             app.guidance_scroll = app.guidance_scroll.saturating_add(3);
@@ -450,5 +558,86 @@ pub(crate) async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
             app.active_view = ActiveView::HelpPopup;
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_visual_line_count_wrapping() {
+        let lines = vec![
+            Line::from("Short line"),
+            Line::from("A moderately long line that fits within forty columns."),
+            Line::from(vec![
+                Span::raw("  [0] Scsi Disk (20G) - "),
+                Span::raw(
+                    "/home/aiuser/.local/share/barelab/disks/my-vm-with-a-very-long-file-path-that-will-wrap.qcow2",
+                ),
+                Span::raw(" [overlay]"),
+            ]),
+        ];
+
+        // At full width (200 columns), each line takes 1 visual line
+        assert_eq!(visual_line_count(&lines, 200), 3);
+
+        // At width 40, line 2 wraps to 2 lines, line 3 wraps to 3+ lines
+        let wrapped_count = visual_line_count(&lines, 40);
+        assert!(wrapped_count >= 5);
+
+        // Width 0 returns logical line count safely
+        assert_eq!(visual_line_count(&lines, 0), 3);
+    }
+
+    #[test]
+    fn test_details_scroll_clamping() {
+        let root =
+            std::env::temp_dir().join(format!("barelab-details-test-{}", std::process::id()));
+        let paths = crate::paths::AppPaths {
+            config_dir: root.join("machines"),
+            runtime_dir: root.join("run"),
+            state_dir: root.join("state"),
+            disks_dir: root.join("disks"),
+        };
+        let _ = std::fs::create_dir_all(&paths.config_dir);
+        let (_tx, rx) =
+            tokio::sync::watch::channel(std::sync::Arc::new(crate::host_info::HostInfo::default()));
+        let mut app = App::new(paths, rx).unwrap();
+
+        let cfg = crate::config::MachineConfig {
+            name: "test-vm".to_string(),
+            arch: "x86_64".to_string(),
+            firmware: crate::config::Firmware::Bios,
+            vcpu: 2,
+            memory_mib: 2048,
+            boot_order: None,
+            drives: vec![],
+            networks: vec![],
+            port_forwards: vec![],
+            spice: None,
+            tpm_enabled: false,
+            ipmi_bmc: false,
+            watchdog: false,
+        };
+        app.vms.push(crate::tui::app::VmState::new(cfg, &app.paths));
+
+        // Excess scroll value beyond max_scroll (which is small/0 here)
+        app.details_scroll = 999;
+        app.guidance_scroll = 999;
+
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                render_vm_details_and_serial_preview(f, &mut app, Rect::new(0, 0, 40, 20));
+            })
+            .unwrap();
+
+        // details_scroll and guidance_scroll are clamped and no longer 999
+        assert!(app.details_scroll < 999);
+        assert!(app.guidance_scroll < 999);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -202,7 +202,7 @@ pub(crate) fn render_help_popup(frame: &mut Frame, app: &App, area: Rect) {
         .style(Style::default().fg(app.theme.border_normal));
 
     let popup_width = 72.min(area.width.saturating_sub(4)).max(30);
-    let popup_height = 20.min(area.height.saturating_sub(2)).max(10);
+    let popup_height = 22.min(area.height.saturating_sub(2)).max(10);
     let popup_area = crate::tui::views::centered_rect(area, popup_width, popup_height);
 
     frame.render_widget(Clear, popup_area);
@@ -220,6 +220,14 @@ pub(crate) fn render_help_popup(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(vec![
             Span::styled("  ↑ / ↓           ", key_style),
             Span::styled("Select previous / next VM", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  { / }           ", key_style),
+            Span::styled("Scroll Selected VM Configuration", desc_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  [ / ]           ", key_style),
+            Span::styled("Scroll Testbed Guidance card", desc_style),
         ]),
         Line::from(vec![
             Span::styled("  v               ", key_style),

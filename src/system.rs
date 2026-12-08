@@ -45,6 +45,14 @@ pub fn list_host_tap_devices() -> Vec<String> {
     taps
 }
 
+/// True if a network interface with `ifname` exists on the host according to sysfs.
+pub fn interface_exists(ifname: &str) -> bool {
+    !ifname.is_empty()
+        && !ifname.contains('/')
+        && !ifname.contains('\\')
+        && std::path::Path::new("/sys/class/net").join(ifname).exists()
+}
+
 const PORT_PROBE_TTL: Duration = Duration::from_secs(2);
 
 /// True if something already listens on 127.0.0.1:`port` (TCP). Results are cached
@@ -148,5 +156,14 @@ garbage line\n";
     fn test_list_host_tap_devices_not_empty() {
         let taps = list_host_tap_devices();
         assert!(!taps.is_empty());
+    }
+
+    #[test]
+    fn test_interface_exists() {
+        assert!(interface_exists("lo"));
+        assert!(!interface_exists("nonexistent_tap_xyz"));
+        assert!(!interface_exists(""));
+        assert!(!interface_exists("../../etc/passwd"));
+        assert!(!interface_exists("..\\..\\etc\\passwd"));
     }
 }

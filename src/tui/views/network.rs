@@ -53,7 +53,9 @@ pub(crate) fn render_network_manager(frame: &mut Frame, app: &App, area: Rect) {
                     }
                     crate::config::NetworkType::Tap => {
                         let ifname = n.tap_ifname.as_deref().unwrap_or("tap0");
-                        if let Some(info) = app.host_info.borrow().ipv4(ifname).cloned() {
+                        if !crate::system::interface_exists(ifname) {
+                            format!("Host TAP ({} - ⚠ Missing on host)", ifname)
+                        } else if let Some(info) = app.host_info.borrow().ipv4(ifname).cloned() {
                             format!(
                                 "Host TAP ({} - Host/GW: {}/{} │ Guest GW: {})",
                                 ifname, info.ip, info.prefix_len, info.ip

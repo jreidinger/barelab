@@ -285,15 +285,20 @@ fn build_vm_details(app: &App) -> Vec<Line<'_>> {
                 app.theme.accent_red
             };
 
+            let mut tap_missing = false;
             let type_str = match net.network_type {
                 crate::config::NetworkType::User => format!("User NAT (10.0.{}.0/24)", 2 + idx),
                 crate::config::NetworkType::Isolated => format!("Isolated (VLAN {})", 1234 + idx),
                 crate::config::NetworkType::Tap => {
-                    format!("Host TAP ({})", net.tap_ifname.as_deref().unwrap_or("tap0"))
+                    let ifname = net.tap_ifname.as_deref().unwrap_or("tap0");
+                    if !crate::system::interface_exists(ifname) {
+                        tap_missing = true;
+                    }
+                    format!("Host TAP ({})", ifname)
                 }
             };
 
-            let net_line = Line::from(vec![
+            let mut spans = vec![
                 Span::styled(
                     format!("  [{}] {} ({}) - ", idx, nic_id, net.model),
                     Style::default().fg(app.theme.fg_primary),
@@ -308,8 +313,16 @@ fn build_vm_details(app: &App) -> Vec<Line<'_>> {
                     format!(" - {}", type_str),
                     Style::default().fg(app.theme.fg_secondary),
                 ),
-            ]);
-            lines.push(net_line);
+            ];
+            if tap_missing {
+                spans.push(Span::styled(
+                    " [⚠ missing on host]",
+                    Style::default()
+                        .fg(app.theme.accent_red)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            lines.push(Line::from(spans));
         }
 
         // Drives

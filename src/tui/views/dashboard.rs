@@ -13,7 +13,7 @@ use ratatui::{
     Frame,
 };
 
-pub(crate) fn render_dashboard(frame: &mut Frame, app: &mut App, area: Rect) {
+pub(crate) fn render_dashboard(frame: &mut Frame, app: &App, area: Rect) {
     let horizontal_chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
@@ -157,20 +157,24 @@ fn visual_line_count(lines: &[Line<'_>], width: u16) -> usize {
         for span in &line.spans {
             for word in span.content.split_inclusive(' ') {
                 let word_w = word.chars().count();
-                if cur_line_w + word_w <= w {
-                    cur_line_w += word_w;
-                } else if cur_line_w == 0 {
-                    let rows = word_w.div_ceil(w);
-                    line_rows += rows.saturating_sub(1);
-                    cur_line_w = word_w % w;
+                let trimmed_w = word.trim_end_matches(' ').chars().count();
+                if cur_line_w + trimmed_w <= w {
+                    cur_line_w = (cur_line_w + word_w).min(w);
                 } else {
-                    line_rows += 1;
-                    if word_w <= w {
-                        cur_line_w = word_w;
+                    if cur_line_w > 0 {
+                        line_rows += 1;
+                    }
+                    if trimmed_w <= w {
+                        cur_line_w = word_w.min(w);
                     } else {
-                        let rows = word_w.div_ceil(w);
+                        let rows = trimmed_w.div_ceil(w);
                         line_rows += rows.saturating_sub(1);
-                        cur_line_w = word_w % w;
+                        let rem = trimmed_w % w;
+                        cur_line_w = if rem == 0 {
+                            w
+                        } else {
+                            (rem + (word_w - trimmed_w)).min(w)
+                        };
                     }
                 }
             }
@@ -180,7 +184,7 @@ fn visual_line_count(lines: &[Line<'_>], width: u16) -> usize {
     count
 }
 
-pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &mut App, area: Rect) {
+pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &App, area: Rect) {
     let details_text = build_vm_details(app);
     let inner_width = area.width.saturating_sub(2);
     let total_lines = visual_line_count(&details_text, inner_width);
@@ -198,8 +202,8 @@ pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &mut 
     let visible_lines = details_h.saturating_sub(2) as usize;
     let has_more = total_lines > visible_lines;
     let max_scroll = total_lines.saturating_sub(visible_lines) as u16;
-    app.details_scroll = app.details_scroll.min(max_scroll);
-    let scroll = app.details_scroll;
+    app.details_scroll_max.set(max_scroll);
+    let scroll = app.details_scroll.min(max_scroll);
 
     // Selected VM Details Card
     let details_title = if has_more {
@@ -246,8 +250,8 @@ pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &mut 
     let guidance_inner_h = chunks[1].height.saturating_sub(2) as usize;
     let total_guidance_lines = visual_line_count(&guidance_lines, guidance_inner_w);
     let max_guidance_scroll = total_guidance_lines.saturating_sub(guidance_inner_h) as u16;
-    app.guidance_scroll = app.guidance_scroll.min(max_guidance_scroll);
-    let guidance_scroll = app.guidance_scroll;
+    app.guidance_scroll_max.set(max_guidance_scroll);
+    let guidance_scroll = app.guidance_scroll.min(max_guidance_scroll);
 
     let guidance_title = if max_guidance_scroll > 0 {
         let scroll_hint = if chunks[1].width >= 46 {
@@ -256,8 +260,11 @@ pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &mut 
             " ([/]) "
         };
         if guidance_scroll == 0 {
-            let more = total_guidance_lines.saturating_sub(guidance_inner_h);
-            format!(" Guidance [↓+{}] {}", more, scroll_hint.trim_start())
+            format!(
+                " Guidance [↓+{}] {}",
+                max_guidance_scroll,
+                scroll_hint.trim_start()
+            )
         } else if guidance_scroll >= max_guidance_scroll {
             format!(
                 " Guidance [↑+{}] {}",
@@ -287,7 +294,7 @@ pub(crate) fn render_vm_details_and_serial_preview(frame: &mut Frame, app: &mut 
     frame.render_widget(guidance_p, chunks[1]);
 }
 
-fn build_vm_details(app: &App) -> Vec<Line<'static>> {
+fn build_vm_details(app: &App) -> Vec<Line<'_>> {
     if let Some(vm) = app.vms.get(app.selected_index) {
         let mut lines = Vec::new();
 
@@ -301,7 +308,7 @@ fn build_vm_details(app: &App) -> Vec<Line<'static>> {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                vm.config.name.clone(),
+                &vm.config.name,
                 Style::default()
                     .fg(app.theme.fg_primary)
                     .add_modifier(Modifier::BOLD),
@@ -332,11 +339,7 @@ fn build_vm_details(app: &App) -> Vec<Line<'static>> {
             ),
         ]));
 
-        let boot = vm
-            .config
-            .boot_order
-            .clone()
-            .unwrap_or_else(|| "default".to_string());
+        let boot = vm.config.boot_order.as_deref().unwrap_or("default");
         lines.push(Line::from(vec![
             Span::styled(
                 "Boot Order: ",
@@ -503,16 +506,28 @@ pub(crate) async fn handle_dashboard_keys(app: &mut App, key: KeyEvent) {
             app.details_scroll = 0;
         }
         KeyCode::Char('{') | KeyCode::Char('<') => {
-            app.details_scroll = app.details_scroll.saturating_sub(2);
+            app.details_scroll = app
+                .details_scroll
+                .min(app.details_scroll_max.get())
+                .saturating_sub(2);
         }
         KeyCode::Char('}') | KeyCode::Char('>') => {
-            app.details_scroll = app.details_scroll.saturating_add(2);
+            app.details_scroll = app
+                .details_scroll
+                .saturating_add(2)
+                .min(app.details_scroll_max.get());
         }
         KeyCode::PageDown | KeyCode::Char(']') => {
-            app.guidance_scroll = app.guidance_scroll.saturating_add(3);
+            app.guidance_scroll = app
+                .guidance_scroll
+                .saturating_add(3)
+                .min(app.guidance_scroll_max.get());
         }
         KeyCode::PageUp | KeyCode::Char('[') => {
-            app.guidance_scroll = app.guidance_scroll.saturating_sub(3);
+            app.guidance_scroll = app
+                .guidance_scroll
+                .min(app.guidance_scroll_max.get())
+                .saturating_sub(3);
         }
         KeyCode::Char('s') => {
             app.start_selected().await;
@@ -586,12 +601,54 @@ mod tests {
         let wrapped_count = visual_line_count(&lines, 40);
         assert!(wrapped_count >= 5);
 
+        // Exact multiple corner cases on a 30-column card:
+        // 1. Standalone exact multiple of width (60 chars = exactly 2 full lines)
+        let exact_standalone = vec![Line::from("x".repeat(60))];
+        assert_eq!(visual_line_count(&exact_standalone, 30), 2);
+
+        // 2. Exact multiple followed by trailing text wraps to next line (2 full lines + 1 partial line = 3)
+        let exact_trailing = vec![Line::from(vec![
+            Span::raw("x".repeat(60)),
+            Span::raw(" [overlay]"),
+        ])];
+        assert_eq!(visual_line_count(&exact_trailing, 30), 3);
+
+        // 3. Prefix text on line 1, then exact multiple wrapping across lines 2 & 3, then trailing text on line 4
+        let prefix_exact = vec![Line::from(vec![
+            Span::raw("pre "),
+            Span::raw("x".repeat(60)),
+            Span::raw(" [overlay]"),
+        ])];
+        assert_eq!(visual_line_count(&prefix_exact, 30), 4);
+
+        // 4. Exact single-width word (30 chars = 1 full line) with and without trailing word
+        let exact_single = vec![Line::from("x".repeat(30))];
+        assert_eq!(visual_line_count(&exact_single, 30), 1);
+
+        let exact_single_trailing = vec![Line::from(vec![
+            Span::raw("x".repeat(30)),
+            Span::raw(" next"),
+        ])];
+        assert_eq!(visual_line_count(&exact_single_trailing, 30), 2);
+
+        // 5. Words fitting right up to the margin whose trailing space would overflow must not wrap prematurely
+        // "12345 " (len 6) + "7890 " (trimmed len 4, total 10) fits on a 10-column line with trailing space trimmed
+        let trailing_space_at_edge = vec![Line::from("12345 7890 ")];
+        assert_eq!(visual_line_count(&trailing_space_at_edge, 10), 1);
+
+        let trailing_space_then_next = vec![Line::from("12345 7890 next")];
+        assert_eq!(visual_line_count(&trailing_space_then_next, 10), 2);
+
+        // Empty line takes 1 visual row
+        let empty = vec![Line::from("")];
+        assert_eq!(visual_line_count(&empty, 30), 1);
+
         // Width 0 returns logical line count safely
         assert_eq!(visual_line_count(&lines, 0), 3);
     }
 
-    #[test]
-    fn test_details_scroll_clamping() {
+    #[tokio::test]
+    async fn test_details_scroll_clamping() {
         let root =
             std::env::temp_dir().join(format!("barelab-details-test-{}", std::process::id()));
         let paths = crate::paths::AppPaths {
@@ -630,13 +687,25 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
             .draw(|f| {
-                render_vm_details_and_serial_preview(f, &mut app, Rect::new(0, 0, 40, 20));
+                render_vm_details_and_serial_preview(f, &app, Rect::new(0, 0, 40, 20));
             })
             .unwrap();
 
-        // details_scroll and guidance_scroll are clamped and no longer 999
-        assert!(app.details_scroll < 999);
-        assert!(app.guidance_scroll < 999);
+        // Rendering borrows &App without mutating scroll offsets, but populates max values
+        assert_eq!(app.details_scroll, 999);
+        assert_eq!(app.details_scroll_max.get(), 0);
+        assert_eq!(app.guidance_scroll, 999);
+        let max_guidance = app.guidance_scroll_max.get();
+
+        // Clamping happens in key handler
+        handle_dashboard_keys(&mut app, KeyEvent::from(KeyCode::Char('}'))).await;
+        assert_eq!(app.details_scroll, 0);
+
+        handle_dashboard_keys(&mut app, KeyEvent::from(KeyCode::Char(']'))).await;
+        assert_eq!(app.guidance_scroll, max_guidance);
+
+        handle_dashboard_keys(&mut app, KeyEvent::from(KeyCode::Char('['))).await;
+        assert_eq!(app.guidance_scroll, max_guidance.saturating_sub(3));
 
         let _ = std::fs::remove_dir_all(&root);
     }

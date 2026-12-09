@@ -141,7 +141,9 @@ pub struct App {
     pub nic_popup_selected: usize,
     pub status_message: Option<String>,
     pub guidance_scroll: u16,
+    pub guidance_scroll_max: std::cell::Cell<u16>,
     pub details_scroll: u16,
+    pub details_scroll_max: std::cell::Cell<u16>,
     /// Serial view: rows scrolled up from the bottom (0 = follow new output).
     pub serial_scroll: u16,
     /// Set by the serial renderer so key handling can clamp/page correctly.
@@ -194,7 +196,9 @@ impl App {
             nic_popup_selected: 0,
             status_message,
             guidance_scroll: 0,
+            guidance_scroll_max: std::cell::Cell::new(0),
             details_scroll: 0,
+            details_scroll_max: std::cell::Cell::new(0),
             serial_scroll: 0,
             serial_scroll_max: std::cell::Cell::new(0),
             serial_page: std::cell::Cell::new(1),

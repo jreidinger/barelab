@@ -1,5 +1,42 @@
 -------------------------------------------------------------------
-Thu Dec 03 2026 - Josef Reidinger <jreidinger@suse.cz>
+Wed Dec  9 12:09:26 UTC 2026 - Josef Reidinger <jreidinger@suse.com>
+
+- Update to version 0.2.0:
+ * UI & Usability:
+   - Add dedicated help screen ('?') listing all keyboard shortcuts
+   - Redesign shortcuts footer to adapt to compact terminal
+     sizes (<100 columns)
+   - Add scrollable Selected VM details card ('{' / '}') and
+     Guidance card ('[' / ']') with visual position indicators
+   - Detect missing host TAP devices and display inline setup
+     commands (`ip tuntap add ...`)
+ * Storage & Virtualization:
+   - Restrict multipath storage devices to supported bus types
+     (SCSI/NVMe) and persist disk serial names
+   - Clean up NVRAM when switching between UEFI Secure Boot and
+     standard BIOS/UEFI
+   - Fix port forwarding when no User NAT network is configured
+   - Fix handling of VMs with no network cards or with disabled
+     network interfaces
+   - Improve swtpm process lifecycle management and socket handling
+ * Performance & Internal Optimizations:
+   - Switch TUI main loop to event-driven redrawing
+     rather than continuous ticking
+   - Lazily allocate VT100 terminal screen buffers only when
+     VMs are running
+   - Cache hot-loop calculations during UI rendering
+   - Reduce host network IP polling frequency from 2s to 10s
+   - Replace heavy 'futures' dependency with lightweight
+     'futures-util'
+   - Drop unused 'enabled' configuration flags from JSON
+     definitions
+ * Maintenance & CI:
+   - Add GitHub Actions CI workflow (formatting, clippy,
+     and unit tests)
+   - Fix OBS cargo vendor service configuration
+
+-------------------------------------------------------------------
+Thu Dec  3 12:09:26 UTC 2026 - Josef Reidinger <jreidinger@suse.com>
 
 - Initial package release version 0.1.0:
   * Interactive TUI for local x86_64 QEMU VM management

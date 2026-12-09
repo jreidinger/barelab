@@ -19,7 +19,7 @@ Why not `cockpit-machines`? It is web/browser-oriented and geared toward remote 
 - **Declarative JSON configs** instead of verbose XML or sprawling shell wrappers.
 - **Direct QMP (QEMU Machine Protocol) control** over Unix domain sockets.
 - **Full VM focus** (UEFI/BIOS, ISO media, heterogeneous disks, serial console) tailored to bare-metal installer testing.
-- **Multipath Storage Emulation:** Configure matching drive serial numbers across different bus controllers (SCSI, SATA, NVMe) to test DM-Multipath detection and failover.
+- **Multipath Storage Emulation:** Configure matching drive serial numbers across supported bus controllers (SCSI, NVMe, VirtIO) to test DM-Multipath detection and failover.
 - **Multi-NIC Bonding & Link Toggling:** Simulate complex network topologies with multiple NICs, isolated VLANs, and live per-link UP/DOWN toggling (`n` key) to test bonding, aggregation, and failover in installers.
 - **Fast reset loops** for testing installers and system changes without manual cleanup using ephemeral overlays.
 - **Port Forwarding** similar to container port forwarding for easy SSH or web installer attachment.
@@ -80,7 +80,7 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
       "path": "/var/lib/images/agama-san.qcow2",
       "media": "disk",
       "bus": "scsi",
-      "multipath": true,
+      "paths": 2,
       "sector_size": 4096,
       "overlay": false
     },
@@ -92,7 +92,6 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
   ],
   "networks": [
     {
-      "enabled": true,
       "network_type": "tap",
       "tap_ifname": "tap0",
       "model": "virtio-net-pci"
@@ -113,12 +112,13 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 
 ## Features
 
-- **Fleet Dashboard & Bare-Metal Guidance Card:** View all configured machines with real-time status and live testbed guidance: host `tc` TAP throttling commands, enterprise proxy boot parameters, USB flash media notes, and server hardware status.
+- **Fleet Dashboard & Bare-Metal Guidance Card:** View all configured machines with real-time status, scrollable Selected VM details (`{` / `}`) and live testbed guidance (`[` / `]`): host TAP existence checks and setup commands, host `tc` TAP throttling commands, enterprise proxy boot parameters, USB flash media notes, and server hardware status.
 - **Dedicated Storage Manager (`F2` / `Enter`):** Manage an arbitrary list of storage devices across heterogeneous bus types (`VirtIO`, `SCSI`, `SATA`, `NVMe`, `USB`, `IDE`).
   - **Configurable Sector Sizes:** 512 B (classic), 2048 B (CD/DVD), 4096 B ("4K native": the guest sees 4 KiB logical and physical sectors), or 1K/8K/16K sectors on virtio, SCSI, NVMe and USB. SATA/IDE are limited to 512-byte sectors (a QEMU restriction). CD/DVD media always use 2048-byte sectors, so the setting doesn't apply to them.
   - **Configurable N-Path Multipath SAN:** Set `Paths: [ 1..8 ]` on any disk to automatically provision dual/quad controller paths (e.g. dual/quad SCSI HBAs or emulated `nvme-subsys` controllers) with shared WWN/serial for DM-Multipath and native NVMe multipath testing without manual drive duplication. All paths share one QEMU `-blockdev` node (using `share-rw=on` for SCSI/VirtIO or shared `nvme-ns` namespace for NVMe). Multipath disks can't use ephemeral overlays.
   - **Unsupported combinations:** These are rejected when a config loads and shown as disabled (`N/A`) in the storage manager:
     - overlay on a multipath disk
+    - multipath (paths > 1) on SATA, IDE, or USB (only SCSI, NVMe, and VirtIO support multipath)
     - a non-512 sector size on SATA/IDE
     - a read-only hard disk on SATA/IDE (read-only CD-ROMs are fine)
     - a sector size other than 2048 on a CD-ROM
@@ -141,6 +141,7 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 - **Systemd Journal Debug Logging:** Integrated with `tracing` and `tracing-journald` so full QEMU execution commands and errors are cleanly logged to systemd journal under identifier `barelab`.
 - **Safe Directory Isolation:** Default socket and state management in user-local directories (`~/.local/share/barelab/run/`) and disks in (`~/.local/share/barelab/disks/`) instead of world-writable `/tmp`.
 - **Fast Reset Ephemeral Overlays:** Set `"overlay": true` on a single-path drive to discard writes upon VM exit using QEMU ephemeral snapshots. UEFI NVRAM is discarded too, but only when every writable disk is an overlay.
+- **UEFI NVRAM Reset (`u` key):** Reset the persistent UEFI NVRAM file (`<name>.vars.fd`) for stopped machines on demand to clear `efibootmgr` boot order overrides written by installers and restore the default clean boot sequence.
 - **Dual-Mode Serial Console:**
   - **Terminal emulation:** Guest output goes through a VT100/xterm emulator (`vt100` crate), so full-screen programs such as the GRUB menu and editor, installers, `less` or `vi` render with correct cursor positioning, colors and highlighting. There are 5000 rows of scrollback.
   - **View Mode:** Watch the live screen and scroll back through history.
@@ -156,7 +157,7 @@ Example machine definition (`~/.config/barelab/machines/agama-test.json`):
 - **TPM 2.0 PCR Verification (Host):**
   Inspect the VM's PCR banks and measured boot status without logging into the guest:
   ```bash
-  TCTI="swtpm:path=~/.local/share/barelab/run/<vm-name>.tpm.sock" tpm2_pcrread
+  TCTI="swtpm:path=$HOME/.local/share/barelab/run/<vm-name>.tpm.sock" tpm2_pcrread
   ```
 - **Watchdog Timer Testing:**
   The emulated Intel `i6300esb` PCI watchdog exposes `/dev/watchdog` in the guest. To test hardware reset:
@@ -224,6 +225,7 @@ sudo zypper in virt-viewer
 | `e` | Edit selected stopped VM |
 | `t` | Toggle Light / Dark color theme |
 | `↑` / `↓` | Select VM in fleet list |
+| `{` / `}` or `<` / `>` | Scroll Selected VM Configuration card |
 | `PgUp` / `PgDn` or `[` / `]` | Scroll Bare-Metal Testbed Guidance card |
 | `s` | Start selected VM |
 | `d` | ACPI graceful shutdown (`system_powerdown`) |
@@ -231,11 +233,13 @@ sudo zypper in virt-viewer
 | `p` | Pause / Resume VM |
 | `n` | Toggle network link state (UP / DOWN) |
 | `g` | Launch SPICE viewer (`remote-viewer` or `spicy`) |
+| `u` | Reset UEFI NVRAM for selected stopped VM |
 | `o` | Inspect full QEMU launch command line (`PgUp`/`PgDn` to scroll) |
 | `v` | View serial console (`↑`/`↓`, `PgUp`/`PgDn`, `Home` scroll back through history, `End` returns to the live screen, `c` clears) |
 | `i` | Enter interactive serial console |
 | `Ctrl-]` / `F12` | Exit interactive serial console |
 | `r` | Reload machine configurations |
+| `?` | Toggle keyboard shortcuts help popup |
 | `q` / `Ctrl-C` | Quit application (in the interactive console `Ctrl-C` goes to the guest) |
 
 ### Storage, Network & Port Forwarding Managers
@@ -250,7 +254,7 @@ sudo zypper in virt-viewer
 | `+` / `-` | Change the focused value: step numbers (vCPU, RAM by powers of two, disk size, path count, SPICE port), cycle choices forwards or backwards (firmware, media, bus, sector size), flip toggles |
 | `Enter` / `Space` | Cycle a choice forward or flip a toggle (Overlay, ReadOnly, SPICE, TPM, IPMI, Watchdog). On Paths it jumps through 1 → 2 → 4 → 8 |
 | `F2` | Open interactive file picker on path inputs |
-| `Esc` | Discard changes and return to VM wizard (select `[Done]` or `Enter` on button to save) |
+| `Esc` | Save changes and return to VM wizard (select `[Done]` or press `Esc`) |
 
 ## Building & Running
 
